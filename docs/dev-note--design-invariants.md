@@ -312,3 +312,13 @@ composition), the serializer emits explicit `null` where it meant to omit -- clo
 a field on a PATCH/update endpoint that should have been left unchanged (the I-9
 failure mode, now structural) -- and `null = null` equality plus the total order of I-5
 become ill-defined across the two "empty" states.
+
+RTTI recognition (companion to I-12):
+The bridge recognizes a `TTriState<T>` the same belt-and-braces way it recognizes a
+nullable -- a managed record (`tkMRecord`) whose name starts with `TTriState<`, carrying
+an `FIsSet: Boolean` presence field AND an `FNullable` field that is itself a recognised
+`TNullable<T>`. Requiring the nested field to be a real nullable (not just any record)
+is what keeps a foreign look-alike out. The field names `FNullable` / `FIsSet` are
+therefore load-bearing: renaming them, or dropping the nested type below a nullable,
+silently makes `IsTriState` return False and the three-state serialization stops
+engaging -- the same invisible-failure class as the tkMRecord gap in I-12.

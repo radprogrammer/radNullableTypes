@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.14.0
+- Extend the `TNullableRtti` bridge to recognize `TTriState<T>` and drive its three-state serialization: `IsTriState` / `GetTriStateValueType` / `Presence`, per-instance `TryGetTriStateValue` and `SetTriStateUnset` / `SetTriStateNull` / `SetTriStateValue`, and the `TriStateToJSON` (omit / null / value) and `TriStateFromJSON` (absent / null / value) convenience pair. Recognition follows the same name+shape gate as `TNullable` (accepting `tkMRecord`); existing nullable paths are unchanged. Verified on the Delphi 10.4 floor.
+[#2](https://github.com/radprogrammer/radNullableTypes/issues/2)
+
 ## v0.1.13.0
 - Add `TTriState<T>` -- a three-state (Unset / Null / Value) presence type composed over `TNullable<T>`, for serialization surfaces that must distinguish "field omitted" from "field explicitly null" (JSON Merge Patch / cloud update-to-clear). Named after the states rather than `TOptional` (which connotes a two-state type). Includes flattened accessors (`IsUnset` / `IsNull` / `IsSet` / `HasValue` / `Value`), implicit lifts from a value and from `NullValue`, and `TTriState*` aliases. Verified to compile on the Delphi 10.4 floor. Governed by design-invariant I-13.
 [#1](https://github.com/radprogrammer/radNullableTypes/issues/1)

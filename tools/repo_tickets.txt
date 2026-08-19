@@ -60,6 +60,7 @@ Acceptance criteria:
 ---
 Title: Extend radNullable.Rtti to recognize TTriState<T> in the serialization bridge
 Issue: #2
+Status: closed
 Labels: enhancement
 Body:
 Once `TTriState<T>` exists, the RTTI bridge must recognize and round-trip it so an

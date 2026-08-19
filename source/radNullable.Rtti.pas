@@ -67,15 +67,38 @@ type
     property HasValueField: TRttiField read FHasValueField;
   end;
 
+  /// <summary>The three states of a TTriState&lt;T&gt; instance.</summary>
+  TTriStatePresence = (tspUnset, tspNull, tspValue);
+
+  /// <summary>
+  ///   Cached description of a closed TTriState&lt;T&gt; instantiation.
+  ///   IsTriState is False when the inspected type is not a tri-state.
+  /// </summary>
+  TTriStateTypeInfo = record
+  private
+    FValueType: PTypeInfo;     // the inner T
+    FNullableType: PTypeInfo;  // the nested TNullable<T> type
+    FNullableField: TRttiField;
+    FIsSetField: TRttiField;
+  public
+    function IsTriState: Boolean; inline;
+    property ValueType: PTypeInfo read FValueType;
+    property NullableType: PTypeInfo read FNullableType;
+    property NullableField: TRttiField read FNullableField;
+    property IsSetField: TRttiField read FIsSetField;
+  end;
+
   TNullableRtti = class sealed
   private
     class var FContext: TRttiContext;
     class var FCache: TDictionary<PTypeInfo, TNullableTypeInfo>;
+    class var FTriCache: TDictionary<PTypeInfo, TTriStateTypeInfo>;
     class var FLock: TCriticalSection;
     class var FDateTimesAreUTC: Boolean;
     class constructor Create;
     class destructor Destroy;
     class function CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeInfo; static;
+    class function CheckTriState(ATypeInfo: PTypeInfo): TTriStateTypeInfo; static;
     class function TypeNameOf(ATypeInfo: PTypeInfo): string; static;
     class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
     class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
@@ -171,6 +194,48 @@ type
 
     class function JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue; static;
 
+    { ---------------------------------------------------------------------
+      Tri-state runtime layer -- for an RTTI-driven serializer walking a
+      TTriState<T> field. AInstance is a pointer to the TTriState<T> record.
+      These compose the nullable helpers above on the nested TNullable field.
+      --------------------------------------------------------------------- }
+
+    /// <summary>
+    ///   Describes a type, returning a record whose IsTriState is False when
+    ///   ATypeInfo is not a TTriState&lt;T&gt;. Cached like Inspect.
+    /// </summary>
+    class function InspectTriState(ATypeInfo: PTypeInfo): TTriStateTypeInfo; static;
+
+    class function IsTriState(ATypeInfo: PTypeInfo): Boolean; static;
+
+    /// <summary>The T of a TTriState&lt;T&gt;, or nil if not a tri-state.</summary>
+    class function GetTriStateValueType(ATypeInfo: PTypeInfo): PTypeInfo; static;
+
+    /// <summary>Reads which of the three states an instance is in.</summary>
+    class function Presence(ATypeInfo: PTypeInfo; AInstance: Pointer): TTriStatePresence; static;
+
+    /// <summary>Returns the inner value; True only in the Value state.</summary>
+    class function TryGetTriStateValue(ATypeInfo: PTypeInfo; AInstance: Pointer; out AValue: TValue): Boolean; static;
+
+    class procedure SetTriStateUnset(ATypeInfo: PTypeInfo; AInstance: Pointer); static;
+    class procedure SetTriStateNull(ATypeInfo: PTypeInfo; AInstance: Pointer); static;
+
+    /// <summary>Moves the instance to the Value state, casting AValue if needed.</summary>
+    class procedure SetTriStateValue(ATypeInfo: PTypeInfo; AInstance: Pointer; const AValue: TValue); static;
+
+    /// <summary>
+    ///   Serializer convenience. Returns False when the field is Unset (the
+    ///   caller must OMIT the property). When True, AJSON is the value to emit --
+    ///   TJSONNull for Null, the encoded value for Value -- and the caller owns it.
+    /// </summary>
+    class function TriStateToJSON(ATypeInfo: PTypeInfo; AInstance: Pointer; out AJSON: TJSONValue): Boolean; static;
+
+    /// <summary>
+    ///   Deserializer convenience. nil (property absent) -&gt; Unset; TJSONNull -&gt;
+    ///   Null; anything else -&gt; Value (decoded). Does not take ownership of AJSON.
+    /// </summary>
+    class procedure TriStateFromJSON(ATypeInfo: PTypeInfo; AInstance: Pointer; const AJSON: TJSONValue); static;
+
     /// <summary>
     ///   Controls TDateTime encoding. True (the default) treats stored
     ///   TDateTime values as already being UTC and emits them with a trailing
@@ -191,6 +256,13 @@ begin
   Result := FValueType <> nil;
 end;
 
+{ TTriStateTypeInfo }
+
+function TTriStateTypeInfo.IsTriState: Boolean;
+begin
+  Result := FValueType <> nil;
+end;
+
 { TNullableRtti }
 
 class constructor TNullableRtti.Create;
@@ -198,6 +270,7 @@ begin
   FContext := TRttiContext.Create;
   FContext.KeepContext; // keep the RTTI pool alive so cached TRttiFields stay valid
   FCache := TDictionary<PTypeInfo, TNullableTypeInfo>.Create;
+  FTriCache := TDictionary<PTypeInfo, TTriStateTypeInfo>.Create;
   FLock := TCriticalSection.Create;
   FDateTimesAreUTC := True;
 end;
@@ -206,6 +279,7 @@ class destructor TNullableRtti.Destroy;
 begin
   FreeAndNil(FLock);
   FreeAndNil(FCache);
+  FreeAndNil(FTriCache);
   FContext.DropContext;
   FContext.Free;
 end;
@@ -271,6 +345,180 @@ begin
   Result := Inspect(ATypeInfo);
   if not Result.IsNullable then
     raise ENullableConversion.CreateFmt('%s is not a TNullable<T>', [TypeNameOf(ATypeInfo)]);
+end;
+
+
+class function TNullableRtti.InspectTriState(ATypeInfo: PTypeInfo): TTriStateTypeInfo;
+var
+  LType: TRttiType;
+  LNullableField, LIsSetField: TRttiField;
+  LNullableInfo: TNullableTypeInfo;
+begin
+  Result := default(TTriStateTypeInfo);
+  if ATypeInfo = nil then
+    Exit;
+
+  FLock.Enter;
+  try
+    if FTriCache.TryGetValue(ATypeInfo, Result) then
+      Exit;
+  finally
+    FLock.Leave;
+  end;
+
+  { Like TNullable, TTriState declares Initialize and is therefore a managed
+    record (tkMRecord), not tkRecord -- accept both. Name check plus shape check:
+    the FNullable field must itself be a recognised TNullable, and FIsSet a
+    Boolean. Requiring the nested nullable keeps a foreign look-alike out. }
+  if ATypeInfo^.Kind in [tkRecord, tkMRecord] then
+  begin
+    LType := FContext.GetType(ATypeInfo);
+    if (LType <> nil) and LType.Name.StartsWith('TTriState<') then
+    begin
+      LNullableField := LType.GetField('FNullable');
+      LIsSetField := LType.GetField('FIsSet');
+      if (LNullableField <> nil) and (LNullableField.FieldType <> nil) and
+        (LIsSetField <> nil) and (LIsSetField.FieldType <> nil) and
+        (LIsSetField.FieldType.Handle = System.TypeInfo(Boolean)) then
+      begin
+        LNullableInfo := Inspect(LNullableField.FieldType.Handle);
+        if LNullableInfo.IsNullable then
+        begin
+          Result.FNullableType := LNullableField.FieldType.Handle;
+          Result.FValueType := LNullableInfo.ValueType;
+          Result.FNullableField := LNullableField;
+          Result.FIsSetField := LIsSetField;
+        end;
+      end;
+    end;
+  end;
+
+  FLock.Enter;
+  try
+    FTriCache.AddOrSetValue(ATypeInfo, Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+
+class function TNullableRtti.CheckTriState(ATypeInfo: PTypeInfo): TTriStateTypeInfo;
+begin
+  Result := InspectTriState(ATypeInfo);
+  if not Result.IsTriState then
+    raise ENullableConversion.CreateFmt('%s is not a TTriState<T>', [TypeNameOf(ATypeInfo)]);
+end;
+
+
+class function TNullableRtti.IsTriState(ATypeInfo: PTypeInfo): Boolean;
+begin
+  Result := InspectTriState(ATypeInfo).IsTriState;
+end;
+
+
+class function TNullableRtti.GetTriStateValueType(ATypeInfo: PTypeInfo): PTypeInfo;
+begin
+  Result := InspectTriState(ATypeInfo).ValueType;
+end;
+
+
+class function TNullableRtti.Presence(ATypeInfo: PTypeInfo; AInstance: Pointer): TTriStatePresence;
+var
+  LInfo: TTriStateTypeInfo;
+  LNullable: TValue;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  if not LInfo.FIsSetField.GetValue(AInstance).AsBoolean then
+    Exit(tspUnset);
+  { Present: consult the nested nullable (a copy is fine for reading). }
+  LNullable := LInfo.FNullableField.GetValue(AInstance);
+  if InstanceHasValue(LInfo.FNullableType, LNullable.GetReferenceToRawData) then
+    Result := tspValue
+  else
+    Result := tspNull;
+end;
+
+
+class function TNullableRtti.TryGetTriStateValue(ATypeInfo: PTypeInfo; AInstance: Pointer; out AValue: TValue): Boolean;
+var
+  LInfo: TTriStateTypeInfo;
+  LNullable: TValue;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  AValue := TValue.Empty;
+  if not LInfo.FIsSetField.GetValue(AInstance).AsBoolean then
+    Exit(False);
+  LNullable := LInfo.FNullableField.GetValue(AInstance);
+  Result := TryGetInstanceValue(LInfo.FNullableType, LNullable.GetReferenceToRawData, AValue);
+end;
+
+
+class procedure TNullableRtti.SetTriStateUnset(ATypeInfo: PTypeInfo; AInstance: Pointer);
+var
+  LInfo: TTriStateTypeInfo;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  { Clear the nested nullable too, so a managed value is not pinned behind an
+    absent field. }
+  LInfo.FNullableField.SetValue(AInstance, MakeNull(LInfo.FNullableType));
+  LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(False));
+end;
+
+
+class procedure TNullableRtti.SetTriStateNull(ATypeInfo: PTypeInfo; AInstance: Pointer);
+var
+  LInfo: TTriStateTypeInfo;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  LInfo.FNullableField.SetValue(AInstance, MakeNull(LInfo.FNullableType));
+  LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(True));
+end;
+
+
+class procedure TNullableRtti.SetTriStateValue(ATypeInfo: PTypeInfo; AInstance: Pointer; const AValue: TValue);
+var
+  LInfo: TTriStateTypeInfo;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  { MakeNullable casts AValue to the underlying type when needed. }
+  LInfo.FNullableField.SetValue(AInstance, MakeNullable(LInfo.FNullableType, AValue));
+  LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(True));
+end;
+
+
+class function TNullableRtti.TriStateToJSON(ATypeInfo: PTypeInfo; AInstance: Pointer; out AJSON: TJSONValue): Boolean;
+var
+  LInfo: TTriStateTypeInfo;
+  LValue: TValue;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  AJSON := nil;
+  case Presence(ATypeInfo, AInstance) of
+    tspUnset:
+      Exit(False); // caller omits the property
+    tspNull:
+      AJSON := TJSONNull.Create;
+    tspValue:
+      begin
+        TryGetTriStateValue(ATypeInfo, AInstance, LValue);
+        AJSON := ValueToJSON(LInfo.ValueType, LValue);
+      end;
+  end;
+  Result := True;
+end;
+
+
+class procedure TNullableRtti.TriStateFromJSON(ATypeInfo: PTypeInfo; AInstance: Pointer; const AJSON: TJSONValue);
+var
+  LInfo: TTriStateTypeInfo;
+begin
+  LInfo := CheckTriState(ATypeInfo);
+  if AJSON = nil then
+    SetTriStateUnset(ATypeInfo, AInstance)
+  else if AJSON is TJSONNull then
+    SetTriStateNull(ATypeInfo, AInstance)
+  else
+    SetTriStateValue(ATypeInfo, AInstance, JSONToValue(LInfo.ValueType, AJSON));
 end;
 
 
