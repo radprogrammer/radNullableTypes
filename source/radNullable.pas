@@ -221,7 +221,7 @@ var
 begin
   LInfo := TypeInfo(T);
   if LInfo <> nil then
-    Result := string(LInfo^.Name)
+    Result := GetTypeName(LInfo)
   else
     Result := 'T';
 end;

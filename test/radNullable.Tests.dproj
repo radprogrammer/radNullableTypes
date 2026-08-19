@@ -6,7 +6,7 @@
         <FrameworkType>None</FrameworkType>
         <MainSource>radNullable.Tests.dpr</MainSource>
         <Platform Condition="'$(Platform)'==''">Win32</Platform>
-        <ProjectGuid>{8A51E9DE-6C53-4EA5-B1AE-27737D1DBA5E}</ProjectGuid>
+        <ProjectGuid>{79DC7BEA-4C9D-45AD-BB5B-7909719BABFC}</ProjectGuid>
         <ProjectName Condition="'$(ProjectName)'==''">radNullable.Tests</ProjectName>
         <ProjectVersion>20.5</ProjectVersion>
         <TargetedPlatforms>3</TargetedPlatforms>
@@ -99,6 +99,9 @@
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
         <DCCReference Include="Test.radNullable.Smoke.pas"/>
+        <DCCReference Include="..\source\radNullable.pas"/>
+        <DCCReference Include="..\source\radNullable.Rtti.pas"/>
+        <DCCReference Include="..\source\radNullable.Info.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

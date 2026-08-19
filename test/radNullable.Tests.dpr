@@ -30,7 +30,10 @@ uses
   DUnitX.Loggers.Console,
   {$ENDIF }
   DUnitX.TestFramework,
-  Test.radNullable.Smoke in 'Test.radNullable.Smoke.pas';
+  Test.radNullable.Smoke in 'Test.radNullable.Smoke.pas',
+  radNullable in '..\source\radNullable.pas',
+  radNullable.Rtti in '..\source\radNullable.Rtti.pas',
+  radNullable.Info in '..\source\radNullable.Info.pas';
 
 { keep comment here to protect the following conditional from being removed by the IDE when adding a unit }
 {$IFNDEF TESTINSIGHT}

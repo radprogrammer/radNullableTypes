@@ -76,6 +76,7 @@ type
     class constructor Create;
     class destructor Destroy;
     class function CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeInfo; static;
+    class function TypeNameOf(ATypeInfo: PTypeInfo): string; static;
     class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
     class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
   public
@@ -260,7 +261,21 @@ class function TNullableRtti.CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeI
 begin
   Result := Inspect(ATypeInfo);
   if not Result.IsNullable then
-    raise ENullableConversion.CreateFmt('%s is not a TNullable<T>', [string(ATypeInfo^.Name)]);
+    raise ENullableConversion.CreateFmt('%s is not a TNullable<T>', [TypeNameOf(ATypeInfo)]);
+end;
+
+
+class function TNullableRtti.TypeNameOf(ATypeInfo: PTypeInfo): string;
+begin
+  { TypeInfo() is an intrinsic declared as returning an untyped Pointer, not a
+    PTypeInfo, so TypeInfo(T)^.Name does not compile (E2671). Route callers
+    through here: the untyped Pointer binds to the PTypeInfo parameter, and
+    GetTypeName handles the TSymbolName-to-string conversion. Also tolerates
+    nil, which TValue.TypeInfo returns for an empty TValue. }
+  if ATypeInfo = nil then
+    Result := '<no type info>'
+  else
+    Result := GetTypeName(ATypeInfo);
 end;
 
 
@@ -297,7 +312,7 @@ end;
 class function TNullableRtti.FromVariant<T>(const AValue: Variant): TNullable<T>;
 begin
   if not TryFromVariant<T>(AValue, Result) then
-    raise ENullableConversion.CreateFmt('Cannot convert Variant of type %s to TNullable<%s>', [VarTypeAsText(VarType(AValue)), string(System.TypeInfo(T)^.Name)]);
+    raise ENullableConversion.CreateFmt('Cannot convert Variant of type %s to TNullable<%s>', [VarTypeAsText(VarType(AValue)), TypeNameOf(System.TypeInfo(T))]);
 end;
 
 
@@ -424,7 +439,7 @@ begin
   if AValue.TypeInfo = LInfo.ValueType then
     LValue := AValue
   else if not AValue.TryCast(LInfo.ValueType, LValue) then
-    raise ENullableConversion.CreateFmt('Cannot store a %s into %s', [string(AValue.TypeInfo^.Name), string(ATypeInfo^.Name)]);
+    raise ENullableConversion.CreateFmt('Cannot store a %s into %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
 
   LInfo.ValueField.SetValue(AInstance, LValue);
   LInfo.HasValueField.SetValue(AInstance, TValue.From<Boolean>(True));
@@ -505,9 +520,9 @@ begin
       if ATypeInfo = System.TypeInfo(TGUID) then
         Result := TJSONString.Create(AValue.AsType<TGUID>.ToString)
       else
-        raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; encode it with your serializer instead', [string(ATypeInfo^.Name)]);
+        raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; encode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
     else
-      raise ENullableConversion.CreateFmt('No JSON mapping for %s', [string(ATypeInfo^.Name)]);
+      raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
   end;
 end;
 
@@ -554,7 +569,7 @@ begin
         LText := (AJSON as TJSONString).Value;
         LOrdinal := GetEnumValue(ATypeInfo, LText);
         if LOrdinal < 0 then
-          raise ENullableConversion.CreateFmt('%s is not a member of %s', [LText, string(ATypeInfo^.Name)]);
+          raise ENullableConversion.CreateFmt('%s is not a member of %s', [LText, TypeNameOf(ATypeInfo)]);
         Result := TValue.FromOrdinal(ATypeInfo, LOrdinal);
       end;
 
@@ -567,7 +582,7 @@ begin
           the first character explicitly. }
         LText := AJSON.Value;
         if LText.IsEmpty then
-          raise ENullableConversion.CreateFmt('Cannot decode an empty JSON string as %s', [string(ATypeInfo^.Name)]);
+          raise ENullableConversion.CreateFmt('Cannot decode an empty JSON string as %s', [TypeNameOf(ATypeInfo)]);
         Result := TValue.FromOrdinal(ATypeInfo, Ord(LText.Chars[0]));
       end;
 
@@ -575,10 +590,9 @@ begin
       if ATypeInfo = System.TypeInfo(TGUID) then
         Result := TValue.From<TGUID>(StringToGUID((AJSON as TJSONString).Value))
       else
-        raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; decode it with your serializer instead',
-          [string(ATypeInfo^.Name)]);
+        raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; decode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
     else
-      raise ENullableConversion.CreateFmt('No JSON mapping for %s', [string(ATypeInfo^.Name)]);
+      raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
   end;
 end;
 
