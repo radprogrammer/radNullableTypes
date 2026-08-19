@@ -40,6 +40,7 @@ type
 
     // Scalar JSON mapping -- every supported kind
     [Test] procedure JsonRoundTripInteger;
+    [Test] procedure JsonDecodeRangeChecksInteger;   // #8
     [Test] procedure JsonRoundTripUInt64AboveDoublePrecision;
     [Test] procedure JsonRoundTripDateTime;
     [Test] procedure JsonRoundTripDate;
@@ -270,6 +271,68 @@ begin
     Assert.AreEqual(42, TNullableRtti.JSONToValue(TypeInfo(Integer), J).AsInteger);
   finally
     J.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonDecodeRangeChecksInteger;
+var
+  LNum: TJSONNumber;
+begin
+  // Out of range for a sub-Integer ordinal -> raises instead of truncating.
+  LNum := TJSONNumber.Create(40000); // > High(SmallInt) = 32767
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(SmallInt), LNum);
+      end,
+      ENullableConversion, 'out-of-range SmallInt must raise, not truncate');
+  finally
+    LNum.Free;
+  end;
+
+  LNum := TJSONNumber.Create(300); // > High(Byte) = 255
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Byte), LNum);
+      end,
+      ENullableConversion);
+  finally
+    LNum.Free;
+  end;
+
+  // In-range values for the sub-Integer subtypes still decode.
+  LNum := TJSONNumber.Create(200);
+  try
+    Assert.AreEqual(200, TNullableRtti.JSONToValue(TypeInfo(Byte), LNum).AsInteger);
+  finally
+    LNum.Free;
+  end;
+
+  LNum := TJSONNumber.Create(30000);
+  try
+    Assert.AreEqual(30000, TNullableRtti.JSONToValue(TypeInfo(SmallInt), LNum).AsInteger);
+  finally
+    LNum.Free;
+  end;
+
+  // Integer full range is unaffected.
+  LNum := TJSONNumber.Create(Int64(High(Integer)));
+  try
+    Assert.AreEqual(High(Integer), TNullableRtti.JSONToValue(TypeInfo(Integer), LNum).AsInteger);
+  finally
+    LNum.Free;
+  end;
+
+  // Cardinal value above High(Integer) must decode (otULong bounds handled, not
+  // read as -1 from the signed MaxValue field).
+  LNum := TJSONNumber.Create(Int64(3000000000)); // > High(Integer), < High(Cardinal)
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Cardinal), LNum).AsOrdinal = 3000000000);
+  finally
+    LNum.Free;
   end;
 end;
 

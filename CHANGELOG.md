@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.11.0
+- Fix: `TNullableRtti.JSONToValue` now range-checks `tkInteger` decode against the target type's declared ordinal bounds and raises `ENullableConversion` on overflow, instead of silently truncating (e.g. `40000` into a `SmallInt` field). Uses `OrdType` so `Cardinal`'s upper bound is handled correctly.
+[#8](https://github.com/radprogrammer/radNullableTypes/issues/8)
+
 ## v0.1.10.0
 - Fix: `TNullableRtti` Currency JSON conversion now preserves exact 4-decimal precision. Encode/decode previously routed `Currency` through `Double` (`AsCurrency` bound to the `Double` constructor; decode used `AsDouble`), losing precision for large amounts. Now uses `CurrToStr`/`StrToCurr` off the raw token text, with a precision-stressing round-trip test.
 [#9](https://github.com/radprogrammer/radNullableTypes/issues/9)

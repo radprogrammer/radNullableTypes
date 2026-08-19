@@ -545,6 +545,7 @@ var
   LText: string;
   LOrdinal: Integer;
   LFS: TFormatSettings;
+  LI64, LLo, LHi: Int64;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot decode a value with no type information');
@@ -553,7 +554,27 @@ begin
 
   case ATypeInfo^.Kind of
     tkInteger:
-      Result := TValue.FromOrdinal(ATypeInfo, (AJSON as TJSONNumber).AsInt64);
+      begin
+        { tkInteger spans Byte..Cardinal. FromOrdinal stores the low bytes with
+          no bounds check, so an out-of-range value would truncate silently.
+          Range-check against the declared ordinal bounds first. OrdType is used
+          rather than TTypeData.MaxValue because Cardinal's (otULong) max reads
+          back as -1 through the signed MaxValue field. }
+        LI64 := (AJSON as TJSONNumber).AsInt64;
+        case GetTypeData(ATypeInfo)^.OrdType of
+          otSByte: begin LLo := Low(ShortInt); LHi := High(ShortInt); end;
+          otUByte: begin LLo := 0;             LHi := High(Byte); end;
+          otSWord: begin LLo := Low(SmallInt); LHi := High(SmallInt); end;
+          otUWord: begin LLo := 0;             LHi := High(Word); end;
+          otSLong: begin LLo := Low(Integer);  LHi := High(Integer); end;
+          otULong: begin LLo := 0;             LHi := High(Cardinal); end;
+        else
+          begin LLo := Low(Integer); LHi := High(Integer); end;
+        end;
+        if (LI64 < LLo) or (LI64 > LHi) then
+          raise ENullableConversion.CreateFmt('JSON value %d is out of range for %s', [LI64, TypeNameOf(ATypeInfo)]);
+        Result := TValue.FromOrdinal(ATypeInfo, LI64);
+      end;
 
     tkInt64:
       if IsUnsigned64(ATypeInfo) then

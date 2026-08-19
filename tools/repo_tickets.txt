@@ -260,6 +260,7 @@ Acceptance criteria:
 ---
 Title: TNullableRtti.JSONToValue: range-check tkInteger decode instead of silent truncation
 Issue: #8
+Status: closed
 Labels: enhancement
 Body:
 Low-priority defensive hardening. `tkInteger` decode is
