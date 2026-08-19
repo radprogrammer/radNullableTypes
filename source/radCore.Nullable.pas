@@ -1,177 +1,432 @@
 unit radCore.Nullable;
 
+{
+  radCore.Nullable
+  ----------------
+  A focused, dependency-light nullable value type for Delphi.
+
+  Design decisions (see the header comments on each member for detail):
+
+    * Value raises when null. Use ValueOrDefault / TryGetValue for lenient access.
+    * Implicit conversion INTO TNullable<T>, Explicit conversion OUT of it.
+      This avoids operator-resolution ambiguity and stops nulls from escaping
+      silently. See NULLABLE_IMPLICIT_UNWRAP below if you need the old behaviour
+      while migrating.
+    * null = null is True (matches .NET Nullable<T>).
+    * Ordering is total, with null sorting below every value. This is NOT SQL
+      three-valued logic: Null < AnyValue is True, not Unknown.
+    * Requires Delphi 10.4 Sydney or later for the Initialize operator, which is
+      what guarantees a freshly declared local variable reads as null rather
+      than as stack garbage.
+
+  Serialization: {$RTTI EXPLICIT FIELDS} below exposes the private fields so that
+  RTTI-driven serializers can reach them. Variant / TValue / JSON conversions
+  live in the companion unit radCore.Nullable.Rtti so that this unit stays free
+  of System.Rtti and System.JSON.
+}
+
+{$IF CompilerVersion < 34.0}
+  {$MESSAGE FATAL 'radCore.Nullable requires Delphi 10.4 Sydney or later (custom managed record operators).'}
+{$IFEND}
+
+{ Define NULLABLE_IMPLICIT_UNWRAP to restore the implicit TNullable<T> -> T
+  conversion. Off by default: it reintroduces the ambiguity between lifting the
+  right-hand side and unwrapping the left-hand side in comparisons, and it lets
+  a null escape into ordinary code with no visible null check. Intended only as
+  a migration aid. }
+{.$DEFINE NULLABLE_IMPLICIT_UNWRAP}
+
 interface
 
 uses
-  Classes,
-  SysUtils;
+  System.SysUtils,
+  System.TypInfo,
+  System.Generics.Defaults;
 
 type
+  ENullable = class(Exception);
+  ENullableValueMissing = class(ENullable);
 
+  /// <summary>
+  ///   Stateless sentinel used to express "no value" in assignments and
+  ///   comparisons. Use the NullValue global below:
+  ///     N := NullValue;
+  ///     if N = NullValue then ...
+  /// </summary>
   TNullValue = record
   end;
 
-  ENullableException = class(Exception);
-  ENullablePointerAssignment = class(ENullableException);
+{ Expose the private fields to RTTI so that RTTI-driven serializers can read and
+  write FValue / FHasValue. Without this a TNullable<T> serializes as an empty
+  object. }
+{$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected, vcPublic])}
 
   TNullable<T> = record
   private
-    FHasValue:Boolean;
-    FValue:T;
-    function GetValue:T;
-    procedure SetValue(AValue:T);
+    FValue: T;
+    FHasValue: Boolean;
+    function GetValue: T;
+    procedure SetValue(const AValue: T);
+    function GetIsNull: Boolean; inline;
+    class function TypeName: string; static;
   public
+    /// <summary>
+    ///   Guarantees that a newly declared TNullable<T> reads as null. Without
+    ///   this, a record with no managed fields (e.g. TNullable&lt;Integer&gt;)
+    ///   declared as a local variable would start with whatever happened to be
+    ///   on the stack.
+    /// </summary>
+    class operator Initialize(out ADest: TNullable<T>);
+
+    constructor Create(const AValue: T);
+
+    /// <summary>Returns a null instance. Equivalent to a cleared record.</summary>
+    class function Null: TNullable<T>; static;
+
+    /// <summary>Discards any value and returns the instance to the null state.</summary>
     procedure Clear;
 
-    property HasValue:Boolean read FHasValue;
-    property Value:T read GetValue write SetValue;
+    /// <summary>
+    ///   Retrieves the value without raising. Returns False and sets AValue to
+    ///   Default(T) when null.
+    /// </summary>
+    function TryGetValue(out AValue: T): Boolean;
 
-    class operator Initialize(out Dest:TNullable<T>);
+    /// <summary>Returns the value, or Default(T) when null.</summary>
+    function ValueOrDefault: T; overload;
 
-    class operator Implicit(AValue:T):TNullable<T>;
-    class operator Implicit(const AValue:TNullable<T>):T;
-    class operator Implicit(const AValue:TNullValue):TNullable<T>;
-    class operator Implicit(AValue:Pointer):TNullable<T>;
+    /// <summary>Returns the value, or ADefault when null.</summary>
+    function ValueOrDefault(const ADefault: T): T; overload;
 
-    class operator Explicit(const AValue:T):TNullable<T>;
+    /// <summary>
+    ///   True when both are null, or when both hold values that compare equal.
+    /// </summary>
+    function Equals(const AOther: TNullable<T>): Boolean; overload;
 
-    class operator Equal(const A:TNullable<T>; const B:TNullable<T>):Boolean;
-    class operator NotEqual(const A:TNullable<T>; const B:TNullable<T>):Boolean;
+    /// <summary>True when this holds a value equal to AValue. False when null.</summary>
+    function Equals(const AValue: T): Boolean; overload;
 
-    class operator Equal(const A:TNullable<T>; const B:TNullValue):Boolean;
-    class operator NotEqual(const A:TNullable<T>; const B:TNullValue):Boolean;
+    /// <summary>
+    ///   Total ordering with null below every value. Returns &lt;0, 0 or &gt;0.
+    ///   Two nulls compare equal.
+    /// </summary>
+    function CompareTo(const AOther: TNullable<T>): Integer;
+
+    /// <summary>Hash consistent with Equals. Null hashes to 0.</summary>
+    function GetHashCode: Integer;
+
+    property HasValue: Boolean read FHasValue;
+    property IsNull: Boolean read GetIsNull;
+
+    /// <summary>
+    ///   Raises ENullableValueMissing when null. Assigning marks the instance
+    ///   as having a value, including when assigning Default(T).
+    /// </summary>
+    property Value: T read GetValue write SetValue;
+
+    class operator Implicit(const AValue: T): TNullable<T>;
+    class operator Implicit(const ANull: TNullValue): TNullable<T>;
+    class operator Explicit(const AValue: TNullable<T>): T;
+  {$IFDEF NULLABLE_IMPLICIT_UNWRAP}
+    class operator Implicit(const AValue: TNullable<T>): T;
+  {$ENDIF}
+
+    { The mixed TNullable<T> / T overloads are what make comparisons resolve
+      deterministically. Without them the compiler is free to either lift the
+      bare T or unwrap the TNullable<T>, and which it picks has varied by
+      compiler version. }
+    class operator Equal(const ALeft, ARight: TNullable<T>): Boolean;
+    class operator NotEqual(const ALeft, ARight: TNullable<T>): Boolean;
+    class operator Equal(const ALeft: TNullable<T>; const ARight: T): Boolean;
+    class operator NotEqual(const ALeft: TNullable<T>; const ARight: T): Boolean;
+    class operator Equal(const ALeft: T; const ARight: TNullable<T>): Boolean;
+    class operator NotEqual(const ALeft: T; const ARight: TNullable<T>): Boolean;
+
+    class operator Equal(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
+    class operator NotEqual(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
+    class operator Equal(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
+    class operator NotEqual(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
+
+    { Derived from CompareTo, so null sorts below every value. }
+    class operator LessThan(const ALeft, ARight: TNullable<T>): Boolean;
+    class operator LessThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
+    class operator GreaterThan(const ALeft, ARight: TNullable<T>): Boolean;
+    class operator GreaterThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
   end;
 
+{$RTTI EXPLICIT FIELDS([vcPublic, vcPublished])}
+
+type
+  /// <summary>
+  ///   Comparer for using TNullable&lt;T&gt; as a dictionary key or in sorted
+  ///   collections. The stock TEqualityComparer for records falls back to a
+  ///   byte-wise comparison, which is wrong for any T with managed fields.
+  ///     Dict := TDictionary&lt;TNullable&lt;string&gt;, Integer&gt;.Create(
+  ///       TNullableComparer&lt;string&gt;.Create);
+  /// </summary>
+  TNullableComparer<T> = class(TInterfacedObject,
+    IEqualityComparer<TNullable<T>>, IComparer<TNullable<T>>)
+  public
+    function Equals(const ALeft, ARight: TNullable<T>): Boolean; reintroduce;
+    function GetHashCode(const AValue: TNullable<T>): Integer; reintroduce;
+    function Compare(const ALeft, ARight: TNullable<T>): Integer;
+  end;
+
+  { Named aliases. Worth declaring even though they are only shorthand: a named
+    type is far easier to register with a serializer than an open generic
+    instantiation. }
+  TNullableString   = TNullable<string>;
+  TNullableBoolean  = TNullable<Boolean>;
+  TNullableInteger  = TNullable<Integer>;
+  TNullableInt64    = TNullable<Int64>;
+  TNullableSingle   = TNullable<Single>;
+  TNullableDouble   = TNullable<Double>;
+  TNullableCurrency = TNullable<Currency>;
+  TNullableDate     = TNullable<TDate>;
+  TNullableTime     = TNullable<TTime>;
+  TNullableDateTime = TNullable<TDateTime>;
+  TNullableGuid     = TNullable<TGUID>;
 
 var
-  NullValue:TNullValue;
-  NullString:TNullable<string>;
-  NullBoolean:TNullable<Boolean>;
-  NullInteger:TNullable<Integer>;
-  NullInt64:TNullable<Int64>;
-  NullDouble:TNullable<Double>;
-  NullDateTime:TNullable<TDateTime>;
-
+  { Deliberately the only global. TNullValue is stateless, so unlike a typed
+    NullString/NullInteger it cannot be corrupted by an accidental assignment.
+    Named NullValue rather than Null to avoid colliding with System.Variants.Null. }
+  NullValue: TNullValue;
 
 implementation
-uses
-  System.Generics.Defaults;
 
+{ TNullable<T> }
 
-class operator TNullable<T>.Initialize(out Dest:TNullable<T>);
+class operator TNullable<T>.Initialize(out ADest: TNullable<T>);
 begin
-  Dest.FHasValue := False;
+  { Do not touch FValue here. The compiler has already zero-initialized any
+    managed part of it; assigning over a string or interface field that had not
+    yet been initialized would corrupt a reference count. }
+  ADest.FHasValue := False;
 end;
 
-
-function TNullable<T>.GetValue:T;
-begin
-  if FHasValue then
-  begin
-    Result := FValue;
-  end
-  else
-  begin
-    Result := Default(T); // exception instead?
-  end;
-end;
-
-
-procedure TNullable<T>.SetValue(AValue:T);
+constructor TNullable<T>.Create(const AValue: T);
 begin
   FValue := AValue;
   FHasValue := True;
 end;
 
+class function TNullable<T>.Null: TNullable<T>;
+begin
+  Result.Clear;
+end;
+
+class function TNullable<T>.TypeName: string;
+var
+  LInfo: PTypeInfo;
+begin
+  LInfo := TypeInfo(T);
+  if LInfo <> nil then
+    Result := string(LInfo^.Name)
+  else
+    Result := 'T';
+end;
 
 procedure TNullable<T>.Clear;
 begin
-  Value := Default(T);
+  FValue := Default(T);
   FHasValue := False;
 end;
 
-
-class operator TNullable<T>.Implicit(AValue:T):TNullable<T>;
+function TNullable<T>.GetIsNull: Boolean;
 begin
-  Result.Value := AValue;
-  //Result.FHasValue := True; // redundant, just set true by SetValue
+  Result := not FHasValue;
 end;
 
-
-class operator TNullable<T>.Implicit(const AValue:TNullable<T>):T;
+function TNullable<T>.GetValue: T;
 begin
-  if AValue.HasValue then
-  begin
-    Result := AValue.Value;
-  end
+  if not FHasValue then
+    raise ENullableValueMissing.CreateFmt(
+      'TNullable<%s> has no value', [TypeName]);
+  Result := FValue;
+end;
+
+procedure TNullable<T>.SetValue(const AValue: T);
+begin
+  FValue := AValue;
+  FHasValue := True;
+end;
+
+function TNullable<T>.TryGetValue(out AValue: T): Boolean;
+begin
+  Result := FHasValue;
+  if Result then
+    AValue := FValue
   else
-  begin
+    AValue := Default(T);
+end;
+
+function TNullable<T>.ValueOrDefault: T;
+begin
+  if FHasValue then
+    Result := FValue
+  else
     Result := Default(T);
-  end;
 end;
 
-
-class operator TNullable<T>.Implicit(const AValue:TNullValue):TNullable<T>;
+function TNullable<T>.ValueOrDefault(const ADefault: T): T;
 begin
-  Result.Value := Default(T);
-  Result.FHasValue := False;
-end;
-
-
-class operator TNullable<T>.Implicit(AValue:Pointer):TNullable<T>;
-begin
-  if AValue = nil then
-  begin
-    Result.Clear;
-  end
+  if FHasValue then
+    Result := FValue
   else
-  begin
-    raise ENullablePointerAssignment.Create('TNullable invalid pointer typecast');
-  end;
+    Result := ADefault;
 end;
 
-
-class operator TNullable<T>.Explicit(const AValue:T):TNullable<T>;
+function TNullable<T>.Equals(const AOther: TNullable<T>): Boolean;
 begin
-  Result.Value := AValue;
+  if FHasValue <> AOther.FHasValue then
+    Exit(False);
+  if not FHasValue then
+    Exit(True); // both null
+  Result := TEqualityComparer<T>.Default.Equals(FValue, AOther.FValue);
+end;
+
+function TNullable<T>.Equals(const AValue: T): Boolean;
+begin
+  Result := FHasValue and TEqualityComparer<T>.Default.Equals(FValue, AValue);
+end;
+
+function TNullable<T>.CompareTo(const AOther: TNullable<T>): Integer;
+begin
+  if FHasValue then
+  begin
+    if AOther.FHasValue then
+      Result := TComparer<T>.Default.Compare(FValue, AOther.FValue)
+    else
+      Result := 1;  // value > null
+  end
+  else if AOther.FHasValue then
+    Result := -1    // null < value
+  else
+    Result := 0;    // null = null
+end;
+
+function TNullable<T>.GetHashCode: Integer;
+begin
+  if not FHasValue then
+    Exit(0);
+  Result := TEqualityComparer<T>.Default.GetHashCode(FValue);
+end;
+
+{ Conversions }
+
+class operator TNullable<T>.Implicit(const AValue: T): TNullable<T>;
+begin
+  Result.FValue := AValue;
   Result.FHasValue := True;
 end;
 
-
-class operator TNullable<T>.Equal(const A:TNullable<T>; const B:TNullable<T>):Boolean;
+class operator TNullable<T>.Implicit(const ANull: TNullValue): TNullable<T>;
 begin
-  if A.HasValue = B.HasValue then
-  begin
-    Result := TEqualityComparer<T>.Default.Equals(A.Value, B.Value)
-  end
-  else
-  begin
-    Result := False;
-  end;
+  Result.Clear;
 end;
 
-class operator TNullable<T>.NotEqual(const A:TNullable<T>; const B:TNullable<T>):Boolean;
+class operator TNullable<T>.Explicit(const AValue: TNullable<T>): T;
 begin
-  if A.HasValue = B.HasValue then
-  begin
-    Result := not TEqualityComparer<T>.Default.Equals(A.Value, B.Value)
-  end
-  else
-  begin
-    Result := True;
-  end;
+  Result := AValue.GetValue; // raises when null
 end;
 
-class operator TNullable<T>.Equal(const A:TNullable<T>; const B:TNullValue):Boolean;
+{$IFDEF NULLABLE_IMPLICIT_UNWRAP}
+class operator TNullable<T>.Implicit(const AValue: TNullable<T>): T;
 begin
-  Result := not A.HasValue;
+  Result := AValue.GetValue; // raises when null
+end;
+{$ENDIF}
+
+{ Equality }
+
+class operator TNullable<T>.Equal(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.Equals(ARight);
 end;
 
-
-class operator TNullable<T>.NotEqual(const A:TNullable<T>; const B:TNullValue):Boolean;
+class operator TNullable<T>.NotEqual(const ALeft, ARight: TNullable<T>): Boolean;
 begin
-  Result := A.HasValue;
+  Result := not ALeft.Equals(ARight);
 end;
 
+class operator TNullable<T>.Equal(const ALeft: TNullable<T>; const ARight: T): Boolean;
+begin
+  Result := ALeft.Equals(ARight);
+end;
+
+class operator TNullable<T>.NotEqual(const ALeft: TNullable<T>; const ARight: T): Boolean;
+begin
+  Result := not ALeft.Equals(ARight);
+end;
+
+class operator TNullable<T>.Equal(const ALeft: T; const ARight: TNullable<T>): Boolean;
+begin
+  Result := ARight.Equals(ALeft);
+end;
+
+class operator TNullable<T>.NotEqual(const ALeft: T; const ARight: TNullable<T>): Boolean;
+begin
+  Result := not ARight.Equals(ALeft);
+end;
+
+class operator TNullable<T>.Equal(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
+begin
+  Result := not ALeft.FHasValue;
+end;
+
+class operator TNullable<T>.NotEqual(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
+begin
+  Result := ALeft.FHasValue;
+end;
+
+class operator TNullable<T>.Equal(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
+begin
+  Result := not ARight.FHasValue;
+end;
+
+class operator TNullable<T>.NotEqual(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
+begin
+  Result := ARight.FHasValue;
+end;
+
+{ Ordering — total, null lowest. Not SQL three-valued logic. }
+
+class operator TNullable<T>.LessThan(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.CompareTo(ARight) < 0;
+end;
+
+class operator TNullable<T>.LessThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.CompareTo(ARight) <= 0;
+end;
+
+class operator TNullable<T>.GreaterThan(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.CompareTo(ARight) > 0;
+end;
+
+class operator TNullable<T>.GreaterThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.CompareTo(ARight) >= 0;
+end;
+
+{ TNullableComparer<T> }
+
+function TNullableComparer<T>.Equals(const ALeft, ARight: TNullable<T>): Boolean;
+begin
+  Result := ALeft.Equals(ARight);
+end;
+
+function TNullableComparer<T>.GetHashCode(const AValue: TNullable<T>): Integer;
+begin
+  Result := AValue.GetHashCode;
+end;
+
+function TNullableComparer<T>.Compare(const ALeft, ARight: TNullable<T>): Integer;
+begin
+  Result := ALeft.CompareTo(ARight);
+end;
 
 end.

@@ -1,0 +1,595 @@
+﻿unit radCore.Nullable.Rtti;
+
+(*
+  radCore.Nullable.Rtti
+  ---------------------
+  Variant, TValue and JSON conversions for TNullable<T>.
+
+  This lives apart from radCore.Nullable so that merely declaring a nullable
+  field does not drag System.Rtti, System.Variants and System.JSON into the
+  unit doing the declaring.
+
+  Two layers:
+
+    * Compile-time helpers (ToVariant<T>, ToJSON<T>, ...) for call sites that
+      know T.
+
+    * Runtime helpers (IsNullable, TryGetInstanceValue, MakeNullable, ...) for
+      an RTTI-driven serializer walking an object's fields, which encounters
+      TNullable<Integer> only as a PTypeInfo and has no compile-time T.
+
+  DEPENDENCY ON THE CORE UNIT: the runtime layer reads the private FValue and
+  FHasValue fields through RTTI. That only works because radCore.Nullable
+  declares {$RTTI EXPLICIT FIELDS([vcPrivate, ...])}. If that directive is ever
+  removed or narrowed, Inspect will stop recognising nullables and every
+  IsNullable call will quietly return False.
+
+  ABSENT vs NULL: ToJSON returns TJSONNull for a null nullable. A serializer
+  that needs to distinguish "omit the property" from "emit null" — JSON Merge
+  Patch, and the PATCH endpoints of most cloud providers — must test HasValue
+  itself and skip the property. A two-state nullable cannot express that
+  difference on its own.
+
+  OWNERSHIP: every function returning TJSONValue returns a newly allocated
+  instance owned by the caller. Functions accepting TJSONValue do not take
+  ownership.
+*)
+
+interface
+
+uses
+  System.SysUtils,
+  System.TypInfo,
+  System.Rtti,
+  System.Variants,
+  System.JSON,
+  System.DateUtils,
+  System.SyncObjs,
+  System.Generics.Collections,
+  radCore.Nullable;
+
+type
+  ENullableConversion = class(ENullable);
+
+  /// <summary>
+  ///   Cached description of a closed TNullable&lt;T&gt; instantiation.
+  ///   ValueType is nil when the inspected type is not a nullable.
+  /// </summary>
+  TNullableTypeInfo = record
+  private
+    FValueType: PTypeInfo;
+    FValueField: TRttiField;
+    FHasValueField: TRttiField;
+  public
+    function IsNullable: Boolean; inline;
+    property ValueType: PTypeInfo read FValueType;
+    property ValueField: TRttiField read FValueField;
+    property HasValueField: TRttiField read FHasValueField;
+  end;
+
+  TNullableRtti = class sealed
+  private
+    class var FContext: TRttiContext;
+    class var FCache: TDictionary<PTypeInfo, TNullableTypeInfo>;
+    class var FLock: TCriticalSection;
+    class var FDateTimesAreUTC: Boolean;
+    class constructor Create;
+    class destructor Destroy;
+    class function CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeInfo; static;
+    class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
+    class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
+  public
+    /// <summary>
+    ///   Describes a type, returning a record whose IsNullable is False when
+    ///   ATypeInfo is not a TNullable&lt;T&gt;. Results are cached per
+    ///   PTypeInfo; the cached TRttiField references stay valid because this
+    ///   class holds a TRttiContext open for its lifetime.
+    /// </summary>
+    class function Inspect(ATypeInfo: PTypeInfo): TNullableTypeInfo; static;
+
+    { ---------------------------------------------------------------------
+      Compile-time layer
+      --------------------------------------------------------------------- }
+
+    /// <summary>Returns Variants.Null when null, otherwise the wrapped value.</summary>
+    class function ToVariant<T>(const ANullable: TNullable<T>): Variant; static;
+
+    /// <summary>
+    ///   Null, Unassigned and cleared Variants all map to a null nullable.
+    ///   Raises ENullableConversion when the Variant holds something that
+    ///   cannot become a T.
+    /// </summary>
+    class function FromVariant<T>(const AValue: Variant): TNullable<T>; static;
+
+    /// <summary>Non-raising counterpart of FromVariant.</summary>
+    class function TryFromVariant<T>(const AValue: Variant;
+      out ANullable: TNullable<T>): Boolean; static;
+
+    /// <summary>
+    ///   Returns TValue.Empty when null, otherwise a TValue holding the
+    ///   underlying T. Note this is the *inner* value; to box the record
+    ///   itself use TValue.From&lt;TNullable&lt;T&gt;&gt; directly.
+    /// </summary>
+    class function ToValue<T>(const ANullable: TNullable<T>): TValue; static;
+
+    /// <summary>An empty TValue produces a null nullable.</summary>
+    class function FromValue<T>(const AValue: TValue): TNullable<T>; static;
+
+    /// <summary>Returns a TJSONNull when null. Caller owns the result.</summary>
+    class function ToJSON<T>(const ANullable: TNullable<T>): TJSONValue; static;
+
+    /// <summary>nil and TJSONNull both produce a null nullable.</summary>
+    class function FromJSON<T>(const AJSON: TJSONValue): TNullable<T>; static;
+
+    /// <summary>
+    ///   Human-readable rendering; returns ANullText when null. Date and time
+    ///   types render as ISO 8601, everything else via TValue.ToString.
+    /// </summary>
+    class function AsString<T>(const ANullable: TNullable<T>;
+      const ANullText: string = ''): string; static;
+
+    { ---------------------------------------------------------------------
+      Runtime layer — AInstance is a pointer to the TNullable<T> record itself,
+      e.g. TRttiField.GetValue(...).GetReferenceToRawData, or the address of a
+      field within an object.
+      --------------------------------------------------------------------- }
+
+    class function IsNullable(ATypeInfo: PTypeInfo): Boolean; static;
+
+    /// <summary>The T of a TNullable&lt;T&gt;, or nil if not a nullable.</summary>
+    class function GetValueType(ATypeInfo: PTypeInfo): PTypeInfo; static;
+
+    class function InstanceHasValue(ATypeInfo: PTypeInfo;
+      AInstance: Pointer): Boolean; static;
+
+    class function TryGetInstanceValue(ATypeInfo: PTypeInfo; AInstance: Pointer;
+      out AValue: TValue): Boolean; static;
+
+    /// <summary>
+    ///   Writes AValue and marks the instance as having a value. AValue is
+    ///   cast to the underlying type when it does not already match, so an
+    ///   Int64 from a JSON parser can be stored into a TNullable&lt;Integer&gt;.
+    /// </summary>
+    class procedure SetInstanceValue(ATypeInfo: PTypeInfo; AInstance: Pointer;
+      const AValue: TValue); static;
+
+    class procedure SetInstanceNull(ATypeInfo: PTypeInfo;
+      AInstance: Pointer); static;
+
+    /// <summary>
+    ///   Boxes a null TNullable&lt;T&gt; given only its PTypeInfo. The record
+    ///   is zero-filled rather than constructed, which is exactly the null
+    ///   state; the Initialize operator is not invoked and does not need to be.
+    /// </summary>
+    class function MakeNull(ATypeInfo: PTypeInfo): TValue; static;
+
+    /// <summary>Boxes a TNullable&lt;T&gt; holding AValue.</summary>
+    class function MakeNullable(ATypeInfo: PTypeInfo;
+      const AValue: TValue): TValue; static;
+
+    /// <summary>
+    ///   Converts a plain (non-nullable) value to JSON. Exposed because a
+    ///   serializer that has unwrapped a nullable still needs to encode the
+    ///   inner value. Caller owns the result.
+    /// </summary>
+    class function ValueToJSON(ATypeInfo: PTypeInfo;
+      const AValue: TValue): TJSONValue; static;
+
+    class function JSONToValue(ATypeInfo: PTypeInfo;
+      const AJSON: TJSONValue): TValue; static;
+
+    /// <summary>
+    ///   Controls TDateTime encoding. True (the default) treats stored
+    ///   TDateTime values as already being UTC and emits them with a trailing
+    ///   Z. Set to False if your TDateTime fields hold local time and you want
+    ///   them converted on the way out. Most cloud APIs expect UTC.
+    /// </summary>
+    class property DateTimesAreUTC: Boolean read FDateTimesAreUTC
+      write FDateTimesAreUTC;
+  end;
+
+implementation
+
+{ TNullableTypeInfo }
+
+function TNullableTypeInfo.IsNullable: Boolean;
+begin
+  Result := FValueType <> nil;
+end;
+
+{ TNullableRtti }
+
+class constructor TNullableRtti.Create;
+begin
+  FContext := TRttiContext.Create;
+  FContext.KeepContext; // keep the RTTI pool alive so cached TRttiFields stay valid
+  FCache := TDictionary<PTypeInfo, TNullableTypeInfo>.Create;
+  FLock := TCriticalSection.Create;
+  FDateTimesAreUTC := True;
+end;
+
+class destructor TNullableRtti.Destroy;
+begin
+  FreeAndNil(FLock);
+  FreeAndNil(FCache);
+  FContext.DropContext;
+  FContext.Free;
+end;
+
+class function TNullableRtti.Inspect(ATypeInfo: PTypeInfo): TNullableTypeInfo;
+var
+  LType: TRttiType;
+  LValueField, LHasValueField: TRttiField;
+begin
+  Result := Default(TNullableTypeInfo);
+  if ATypeInfo = nil then
+    Exit;
+
+  FLock.Enter;
+  try
+    if FCache.TryGetValue(ATypeInfo, Result) then
+      Exit;
+  finally
+    FLock.Leave;
+  end;
+
+  if ATypeInfo^.Kind = tkRecord then
+  begin
+    LType := FContext.GetType(ATypeInfo);
+    { Name check plus shape check. Either alone would be too loose: another
+      record could happen to have FValue/FHasValue fields, and a descendant
+      naming scheme could change. }
+    if (LType <> nil) and LType.Name.StartsWith('TNullable<') then
+    begin
+      LValueField := LType.GetField('FValue');
+      LHasValueField := LType.GetField('FHasValue');
+      if (LValueField <> nil) and (LValueField.FieldType <> nil) and
+         (LHasValueField <> nil) and (LHasValueField.FieldType <> nil) and
+         (LHasValueField.FieldType.Handle = System.TypeInfo(Boolean)) then
+      begin
+        Result.FValueType := LValueField.FieldType.Handle;
+        Result.FValueField := LValueField;
+        Result.FHasValueField := LHasValueField;
+      end;
+    end;
+  end;
+
+  FLock.Enter;
+  try
+    FCache.AddOrSetValue(ATypeInfo, Result);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+class function TNullableRtti.CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeInfo;
+begin
+  Result := Inspect(ATypeInfo);
+  if not Result.IsNullable then
+    raise ENullableConversion.CreateFmt(
+      '%s is not a TNullable<T>',
+      [string(ATypeInfo^.Name)]);
+end;
+
+class function TNullableRtti.IsBooleanType(ATypeInfo: PTypeInfo): Boolean;
+begin
+  Result := (ATypeInfo = System.TypeInfo(Boolean)) or
+            (ATypeInfo = System.TypeInfo(ByteBool)) or
+            (ATypeInfo = System.TypeInfo(WordBool)) or
+            (ATypeInfo = System.TypeInfo(LongBool));
+end;
+
+class function TNullableRtti.IsUnsigned64(ATypeInfo: PTypeInfo): Boolean;
+var
+  LData: PTypeData;
+begin
+  { UInt64 is the one tkInt64 type whose declared bounds come back inverted. }
+  LData := GetTypeData(ATypeInfo);
+  Result := LData^.MinInt64Value > LData^.MaxInt64Value;
+end;
+
+{ Compile-time layer }
+
+class function TNullableRtti.ToVariant<T>(const ANullable: TNullable<T>): Variant;
+begin
+  if ANullable.HasValue then
+    Result := TValue.From<T>(ANullable.Value).AsVariant
+  else
+    Result := System.Variants.Null;
+end;
+
+class function TNullableRtti.FromVariant<T>(const AValue: Variant): TNullable<T>;
+begin
+  if not TryFromVariant<T>(AValue, Result) then
+    raise ENullableConversion.CreateFmt(
+      'Cannot convert Variant of type %s to TNullable<%s>',
+      [VarTypeAsText(VarType(AValue)), string(System.TypeInfo(T)^.Name)]);
+end;
+
+class function TNullableRtti.TryFromVariant<T>(const AValue: Variant;
+  out ANullable: TNullable<T>): Boolean;
+var
+  LValue: T;
+begin
+  if VarIsClear(AValue) or VarIsNull(AValue) or VarIsEmpty(AValue) then
+  begin
+    ANullable := TNullable<T>.Null;
+    Exit(True);
+  end;
+
+  Result := TValue.FromVariant(AValue).TryAsType<T>(LValue);
+  if Result then
+    ANullable := TNullable<T>.Create(LValue)
+  else
+    ANullable := TNullable<T>.Null;
+end;
+
+class function TNullableRtti.ToValue<T>(const ANullable: TNullable<T>): TValue;
+begin
+  if ANullable.HasValue then
+    Result := TValue.From<T>(ANullable.Value)
+  else
+    Result := TValue.Empty;
+end;
+
+class function TNullableRtti.FromValue<T>(const AValue: TValue): TNullable<T>;
+begin
+  if AValue.IsEmpty then
+    Result := TNullable<T>.Null
+  else
+    Result := TNullable<T>.Create(AValue.AsType<T>);
+end;
+
+class function TNullableRtti.ToJSON<T>(const ANullable: TNullable<T>): TJSONValue;
+begin
+  if not ANullable.HasValue then
+    Exit(TJSONNull.Create);
+  Result := ValueToJSON(System.TypeInfo(T), TValue.From<T>(ANullable.Value));
+end;
+
+class function TNullableRtti.FromJSON<T>(const AJSON: TJSONValue): TNullable<T>;
+begin
+  if (AJSON = nil) or (AJSON is TJSONNull) then
+    Exit(TNullable<T>.Null);
+  Result := TNullable<T>.Create(
+    JSONToValue(System.TypeInfo(T), AJSON).AsType<T>);
+end;
+
+class function TNullableRtti.AsString<T>(const ANullable: TNullable<T>;
+  const ANullText: string): string;
+var
+  LInfo: PTypeInfo;
+  LValue: TValue;
+  LJSON: TJSONValue;
+begin
+  if not ANullable.HasValue then
+    Exit(ANullText);
+
+  LInfo := System.TypeInfo(T);
+  LValue := TValue.From<T>(ANullable.Value);
+
+  if (LInfo = System.TypeInfo(TDateTime)) or (LInfo = System.TypeInfo(TDate)) or
+     (LInfo = System.TypeInfo(TTime)) then
+  begin
+    LJSON := ValueToJSON(LInfo, LValue);
+    try
+      Result := LJSON.Value;
+    finally
+      LJSON.Free;
+    end;
+    Exit;
+  end;
+
+  Result := LValue.ToString;
+end;
+
+{ Runtime layer }
+
+class function TNullableRtti.IsNullable(ATypeInfo: PTypeInfo): Boolean;
+begin
+  Result := Inspect(ATypeInfo).IsNullable;
+end;
+
+class function TNullableRtti.GetValueType(ATypeInfo: PTypeInfo): PTypeInfo;
+begin
+  Result := Inspect(ATypeInfo).ValueType;
+end;
+
+class function TNullableRtti.InstanceHasValue(ATypeInfo: PTypeInfo;
+  AInstance: Pointer): Boolean;
+begin
+  Result := CheckNullable(ATypeInfo).HasValueField.GetValue(AInstance).AsBoolean;
+end;
+
+class function TNullableRtti.TryGetInstanceValue(ATypeInfo: PTypeInfo;
+  AInstance: Pointer; out AValue: TValue): Boolean;
+var
+  LInfo: TNullableTypeInfo;
+begin
+  LInfo := CheckNullable(ATypeInfo);
+  Result := LInfo.HasValueField.GetValue(AInstance).AsBoolean;
+  if Result then
+    AValue := LInfo.ValueField.GetValue(AInstance)
+  else
+    AValue := TValue.Empty;
+end;
+
+class procedure TNullableRtti.SetInstanceValue(ATypeInfo: PTypeInfo;
+  AInstance: Pointer; const AValue: TValue);
+var
+  LInfo: TNullableTypeInfo;
+  LValue: TValue;
+begin
+  LInfo := CheckNullable(ATypeInfo);
+
+  if AValue.TypeInfo = LInfo.ValueType then
+    LValue := AValue
+  else if not AValue.TryCast(LInfo.ValueType, LValue) then
+    raise ENullableConversion.CreateFmt(
+      'Cannot store a %s into %s',
+      [string(AValue.TypeInfo^.Name), string(ATypeInfo^.Name)]);
+
+  LInfo.ValueField.SetValue(AInstance, LValue);
+  LInfo.HasValueField.SetValue(AInstance, TValue.From<Boolean>(True));
+end;
+
+class procedure TNullableRtti.SetInstanceNull(ATypeInfo: PTypeInfo;
+  AInstance: Pointer);
+var
+  LInfo: TNullableTypeInfo;
+  LEmpty: TValue;
+begin
+  LInfo := CheckNullable(ATypeInfo);
+  { Clear FValue as well as FHasValue so a managed T does not keep a string or
+    interface alive behind a null. }
+  TValue.Make(nil, LInfo.ValueType, LEmpty);
+  LInfo.ValueField.SetValue(AInstance, LEmpty);
+  LInfo.HasValueField.SetValue(AInstance, TValue.From<Boolean>(False));
+end;
+
+class function TNullableRtti.MakeNull(ATypeInfo: PTypeInfo): TValue;
+begin
+  CheckNullable(ATypeInfo);
+  TValue.Make(nil, ATypeInfo, Result);
+end;
+
+class function TNullableRtti.MakeNullable(ATypeInfo: PTypeInfo;
+  const AValue: TValue): TValue;
+begin
+  Result := MakeNull(ATypeInfo);
+  if not AValue.IsEmpty then
+    SetInstanceValue(ATypeInfo, Result.GetReferenceToRawData, AValue);
+end;
+
+{ Scalar JSON mapping }
+
+class function TNullableRtti.ValueToJSON(ATypeInfo: PTypeInfo;
+  const AValue: TValue): TJSONValue;
+begin
+  if ATypeInfo = nil then
+    raise ENullableConversion.Create('Cannot encode a value with no type information');
+
+  case ATypeInfo^.Kind of
+    tkInteger:
+      Result := TJSONNumber.Create(AValue.AsInt64);
+
+    tkInt64:
+      { UInt64 goes through its decimal text. TJSONNumber has no UInt64
+        constructor, so the value would otherwise bind to the Double overload
+        and lose precision above 2^53. }
+      if IsUnsigned64(ATypeInfo) then
+        Result := TJSONNumber.Create(UIntToStr(AValue.AsUInt64))
+      else
+        Result := TJSONNumber.Create(AValue.AsInt64);
+
+    tkFloat:
+      if ATypeInfo = System.TypeInfo(TDateTime) then
+        Result := TJSONString.Create(DateToISO8601(AValue.AsExtended, FDateTimesAreUTC))
+      else if ATypeInfo = System.TypeInfo(TDate) then
+        Result := TJSONString.Create(FormatDateTime('yyyy"-"mm"-"dd', AValue.AsExtended))
+      else if ATypeInfo = System.TypeInfo(TTime) then
+        Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
+      else if ATypeInfo = System.TypeInfo(Currency) then
+        Result := TJSONNumber.Create(AValue.AsCurrency)
+      else
+        Result := TJSONNumber.Create(AValue.AsExtended);
+
+    tkEnumeration:
+      if IsBooleanType(ATypeInfo) then
+        Result := TJSONBool.Create(AValue.AsBoolean)
+      else
+        Result := TJSONString.Create(GetEnumName(ATypeInfo, AValue.AsOrdinal));
+
+    tkString, tkLString, tkWString, tkUString, tkChar, tkWChar:
+      Result := TJSONString.Create(AValue.AsString);
+
+    tkRecord:
+      if ATypeInfo = System.TypeInfo(TGUID) then
+        Result := TJSONString.Create(AValue.AsType<TGUID>.ToString)
+      else
+        raise ENullableConversion.CreateFmt(
+          'No JSON mapping for record type %s; encode it with your serializer instead',
+          [string(ATypeInfo^.Name)]);
+  else
+    raise ENullableConversion.CreateFmt(
+      'No JSON mapping for %s', [string(ATypeInfo^.Name)]);
+  end;
+end;
+
+class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo;
+  const AJSON: TJSONValue): TValue;
+var
+  LText: string;
+  LOrdinal: Integer;
+begin
+  if ATypeInfo = nil then
+    raise ENullableConversion.Create('Cannot decode a value with no type information');
+  if (AJSON = nil) or (AJSON is TJSONNull) then
+    raise ENullableConversion.Create('Cannot decode JSON null as a value; test for null first');
+
+  case ATypeInfo^.Kind of
+    tkInteger:
+      Result := TValue.FromOrdinal(ATypeInfo, (AJSON as TJSONNumber).AsInt64);
+
+    tkInt64:
+      if IsUnsigned64(ATypeInfo) then
+        Result := TValue.From<UInt64>(StrToUInt64((AJSON as TJSONNumber).Value))
+      else
+        Result := TValue.From<Int64>((AJSON as TJSONNumber).AsInt64);
+
+    tkFloat:
+      if ATypeInfo = System.TypeInfo(TDateTime) then
+        Result := TValue.From<TDateTime>(
+          ISO8601ToDate((AJSON as TJSONString).Value, FDateTimesAreUTC))
+      else if ATypeInfo = System.TypeInfo(TDate) then
+        Result := TValue.From<TDate>(
+          StrToDate((AJSON as TJSONString).Value, TFormatSettings.Invariant))
+      else if ATypeInfo = System.TypeInfo(TTime) then
+        Result := TValue.From<TTime>(
+          StrToTime((AJSON as TJSONString).Value, TFormatSettings.Invariant))
+      else if ATypeInfo = System.TypeInfo(Currency) then
+        Result := TValue.From<Currency>((AJSON as TJSONNumber).AsDouble)
+      else
+        Result := TValue.From<Double>((AJSON as TJSONNumber).AsDouble);
+
+    tkEnumeration:
+      if IsBooleanType(ATypeInfo) then
+        Result := TValue.FromOrdinal(ATypeInfo, Ord((AJSON as TJSONBool).AsBoolean))
+      else
+      begin
+        LText := (AJSON as TJSONString).Value;
+        LOrdinal := GetEnumValue(ATypeInfo, LText);
+        if LOrdinal < 0 then
+          raise ENullableConversion.CreateFmt(
+            '%s is not a member of %s', [LText, string(ATypeInfo^.Name)]);
+        Result := TValue.FromOrdinal(ATypeInfo, LOrdinal);
+      end;
+
+    tkString, tkLString, tkWString, tkUString:
+      Result := TValue.From<string>(AJSON.Value).Cast(ATypeInfo);
+
+    tkChar, tkWChar:
+      begin
+        { A TValue holding a string will not Cast to a character type, so take
+          the first character explicitly. }
+        LText := AJSON.Value;
+        if LText.IsEmpty then
+          raise ENullableConversion.CreateFmt(
+            'Cannot decode an empty JSON string as %s', [string(ATypeInfo^.Name)]);
+        Result := TValue.FromOrdinal(ATypeInfo, Ord(LText.Chars[0]));
+      end;
+
+    tkRecord:
+      if ATypeInfo = System.TypeInfo(TGUID) then
+        Result := TValue.From<TGUID>(StringToGUID((AJSON as TJSONString).Value))
+      else
+        raise ENullableConversion.CreateFmt(
+          'No JSON mapping for record type %s; decode it with your serializer instead',
+          [string(ATypeInfo^.Name)]);
+  else
+    raise ENullableConversion.CreateFmt(
+      'No JSON mapping for %s', [string(ATypeInfo^.Name)]);
+  end;
+end;
+
+end.
