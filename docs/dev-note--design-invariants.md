@@ -290,11 +290,14 @@ Boolean, it needs its own `Initialize` (setting the flag False); the inner
 `TNullable<T>` chains its own `Initialize` automatically. This keeps the 10.4+ floor
 (I-1).
 
-This invariant is recorded ahead of the `TTriState<T>` implementation, per the
-standing rule that the invariant doc is revised before the code. Selecting *which*
-serialized members get `TTriState<T>` is a consumer-side (code-generator) concern and
-is deliberately out of scope here: the library provides the type; the generator
-decides, opt-in per demonstrated API need, never fleet-wide by default.
+`TTriState<T>` is implemented in `radNullable.pas` and recognised/serialised by the
+bridge in `radNullable.Rtti.pas` (see the RTTI-recognition note below). It exposes
+flattened accessors -- `IsUnset` / `IsNull` / `IsSet` / `HasValue` / `Value` -- so a
+caller never reaches through to `Nullable.Value`; the nested nullable is available as a
+read-only `Nullable` property for the bridge and advanced use. Selecting *which*
+serialized members get `TTriState<T>` remains a consumer-side (code-generator) concern
+and is deliberately out of scope for this library: the library provides the type; the
+generator decides, opt-in per demonstrated API need, never fleet-wide by default.
 
 Why it exists:
 Following from I-9, a two-state nullable cannot express absent-vs-null; that
