@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.13.0
+- Add `TTriState<T>` -- a three-state (Unset / Null / Value) presence type composed over `TNullable<T>`, for serialization surfaces that must distinguish "field omitted" from "field explicitly null" (JSON Merge Patch / cloud update-to-clear). Named after the states rather than `TOptional` (which connotes a two-state type). Includes flattened accessors (`IsUnset` / `IsNull` / `IsSet` / `HasValue` / `Value`), implicit lifts from a value and from `NullValue`, and `TTriState*` aliases. Verified to compile on the Delphi 10.4 floor. Governed by design-invariant I-13.
+[#1](https://github.com/radprogrammer/radNullableTypes/issues/1)
+
 ## v0.1.12.0
 - `TNullableRtti.JSONToValue` now tolerates numeric fields arriving as quoted JSON strings (the AWS "quoted large long" pattern) for `tkInteger` / `tkInt64` / `Currency` / `Double`, and raises `ENullableConversion` naming the target type and JSON kind on a genuine kind mismatch instead of leaking a raw `EInvalidCast`.
 [#7](https://github.com/radprogrammer/radNullableTypes/issues/7)

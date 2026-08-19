@@ -154,6 +154,85 @@ type
     class operator GreaterThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
   end;
 
+  /// <summary>
+  ///   Three-state presence value: Unset (absent) / Null / Value. Composes
+  ///   TNullable&lt;T&gt; (the single source of truth for null-vs-value) with a
+  ///   presence flag, so it can express the distinction a two-state nullable
+  ///   cannot: "field omitted" vs "field explicitly null" -- JSON Merge Patch and
+  ///   cloud update-to-clear semantics. See design-invariant I-13.
+  ///
+  ///   State -&gt; wire mapping (the zero/Initialize state is Unset):
+  ///     default / Initialize  -&gt; Unset -&gt; omit the property
+  ///     T := NullValue        -&gt; Null  -&gt; emit "field": null
+  ///     T := someValue        -&gt; Value -&gt; emit "field": value
+  ///
+  ///   TTriState is deliberately NOT the default; most fields want two-state
+  ///   TNullable&lt;T&gt; with omit-when-null. Use TTriState only where the API
+  ///   distinguishes absent from null.
+  /// </summary>
+  TTriState<T> = record
+  private
+    { The nested nullable owns null-vs-value; FIsSet owns present-vs-absent. The
+      RTTI bridge (radNullable.Rtti) reads both fields by name, so the field
+      names and the RTTI EXPLICIT FIELDS exposure above are load-bearing. }
+    FNullable: TNullable<T>;
+    FIsSet: Boolean;
+    function GetValue: T;
+    procedure SetValue(const AValue: T);
+    function GetIsUnset: Boolean;
+    function GetIsNull: Boolean;
+    function GetHasValue: Boolean;
+  public
+    /// <summary>
+    ///   Guarantees a freshly declared TTriState&lt;T&gt; reads as Unset. The
+    ///   nested TNullable chains its own Initialize; only the presence flag needs
+    ///   clearing here.
+    /// </summary>
+    class operator Initialize(out ADest: TTriState<T>);
+
+    /// <summary>Constructs the Value state.</summary>
+    constructor Create(const AValue: T);
+
+    /// <summary>Returns the Null state (present, explicitly null).</summary>
+    class function Null: TTriState<T>; static;
+
+    /// <summary>Returns the Unset state (absent). Equivalent to a fresh instance.</summary>
+    class function Unset: TTriState<T>; static;
+
+    /// <summary>Returns the instance to the Unset state, releasing any value.</summary>
+    procedure Clear;
+
+    /// <summary>The value, or Default(T) when Unset or Null.</summary>
+    function ValueOrDefault: T; overload;
+
+    /// <summary>The value, or ADefault when Unset or Null.</summary>
+    function ValueOrDefault(const ADefault: T): T; overload;
+
+    /// <summary>True when the field is absent (not part of the payload).</summary>
+    property IsUnset: Boolean read GetIsUnset;
+
+    /// <summary>True when present and explicitly null.</summary>
+    property IsNull: Boolean read GetIsNull;
+
+    /// <summary>True when present at all (Null or Value) -- i.e. participates in the payload.</summary>
+    property IsSet: Boolean read FIsSet;
+
+    /// <summary>True when present and holding a value.</summary>
+    property HasValue: Boolean read GetHasValue;
+
+    /// <summary>
+    ///   The value. Raises ENullableValueMissing when Unset or Null. Assigning
+    ///   moves the instance to the Value state.
+    /// </summary>
+    property Value: T read GetValue write SetValue;
+
+    /// <summary>The composed two-state nullable (null-vs-value), for callers that want it.</summary>
+    property Nullable: TNullable<T> read FNullable;
+
+    class operator Implicit(const AValue: T): TTriState<T>;
+    class operator Implicit(const ANull: TNullValue): TTriState<T>;
+  end;
+
 {$RTTI EXPLICIT FIELDS([vcPublic, vcPublished])}
 
 type
@@ -185,6 +264,20 @@ type
   TNullableTime     = TNullable<TTime>;
   TNullableDateTime = TNullable<TDateTime>;
   TNullableGuid     = TNullable<TGUID>;
+
+  { Tri-state aliases, mirroring the nullable set. A named type is far easier to
+    register with a serializer than an open generic instantiation. }
+  TTriStateString   = TTriState<string>;
+  TTriStateBoolean  = TTriState<Boolean>;
+  TTriStateInteger  = TTriState<Integer>;
+  TTriStateInt64    = TTriState<Int64>;
+  TTriStateSingle   = TTriState<Single>;
+  TTriStateDouble   = TTriState<Double>;
+  TTriStateCurrency = TTriState<Currency>;
+  TTriStateDate     = TTriState<TDate>;
+  TTriStateTime     = TTriState<TTime>;
+  TTriStateDateTime = TTriState<TDateTime>;
+  TTriStateGuid     = TTriState<TGUID>;
 
 var
   { Deliberately the only global. TNullValue is stateless, so unlike a typed
@@ -445,6 +538,95 @@ end;
 function TNullableComparer<T>.Compare(const ALeft, ARight: TNullable<T>): Integer;
 begin
   Result := ALeft.CompareTo(ARight);
+end;
+
+
+{ TTriState<T> }
+
+class operator TTriState<T>.Initialize(out ADest: TTriState<T>);
+begin
+  { The nested FNullable is initialized by its own Initialize operator; only the
+    plain presence flag would otherwise be stack garbage. }
+  ADest.FIsSet := False;
+end;
+
+constructor TTriState<T>.Create(const AValue: T);
+begin
+  FNullable := AValue; // lifts to the Value state
+  FIsSet := True;
+end;
+
+class function TTriState<T>.Null: TTriState<T>;
+begin
+  Result.FNullable := NullValue; // present, explicitly null
+  Result.FIsSet := True;
+end;
+
+class function TTriState<T>.Unset: TTriState<T>;
+begin
+  Result.Clear;
+end;
+
+procedure TTriState<T>.Clear;
+begin
+  FNullable.Clear;
+  FIsSet := False;
+end;
+
+function TTriState<T>.GetIsUnset: Boolean;
+begin
+  Result := not FIsSet;
+end;
+
+function TTriState<T>.GetIsNull: Boolean;
+begin
+  Result := FIsSet and FNullable.IsNull;
+end;
+
+function TTriState<T>.GetHasValue: Boolean;
+begin
+  Result := FIsSet and FNullable.HasValue;
+end;
+
+function TTriState<T>.GetValue: T;
+begin
+  { When Unset or Null the nested nullable is null, so this raises
+    ENullableValueMissing -- Value is only valid in the Value state. }
+  Result := FNullable.Value;
+end;
+
+procedure TTriState<T>.SetValue(const AValue: T);
+begin
+  FNullable := AValue;
+  FIsSet := True;
+end;
+
+function TTriState<T>.ValueOrDefault: T;
+begin
+  if HasValue then
+    Result := FNullable.Value
+  else
+    Result := Default(T);
+end;
+
+function TTriState<T>.ValueOrDefault(const ADefault: T): T;
+begin
+  if HasValue then
+    Result := FNullable.Value
+  else
+    Result := ADefault;
+end;
+
+class operator TTriState<T>.Implicit(const AValue: T): TTriState<T>;
+begin
+  Result.FNullable := AValue;
+  Result.FIsSet := True;
+end;
+
+class operator TTriState<T>.Implicit(const ANull: TNullValue): TTriState<T>;
+begin
+  Result.FNullable := NullValue;
+  Result.FIsSet := True;
 end;
 
 end.

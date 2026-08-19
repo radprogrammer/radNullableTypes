@@ -272,7 +272,7 @@ payload) are orthogonal and must live in separate types. `TNullable<T>` models o
 the value axis and must never be widened to a third "absent"/"unset" state. A field
 that must distinguish "omitted" from "explicitly null" -- JSON Merge Patch, AWS
 update-to-clear semantics where `null` means "clear this attribute" and absent means
-"leave unchanged" -- is modeled by a distinct presence-carrying type, `TOptional<T>`,
+"leave unchanged" -- is modeled by a distinct presence-carrying type, `TTriState<T>`,
 which **composes** `TNullable<T>` (a presence flag plus a nested `TNullable<T>`)
 rather than replacing or reimplementing it. `TNullable<T>` remains the single source
 of truth for null-vs-value.
@@ -285,14 +285,14 @@ natural default:
     opt := someT          -> Value  -> emit  "field": <value>
 
 No separate "unset" sentinel is needed: the presence flag being False *is* the zero
-state. Because `TOptional<T>` is a managed record whose outer presence flag is a plain
+state. Because `TTriState<T>` is a managed record whose outer presence flag is a plain
 Boolean, it needs its own `Initialize` (setting the flag False); the inner
 `TNullable<T>` chains its own `Initialize` automatically. This keeps the 10.4+ floor
 (I-1).
 
-This invariant is recorded ahead of the `TOptional<T>` implementation, per the
+This invariant is recorded ahead of the `TTriState<T>` implementation, per the
 standing rule that the invariant doc is revised before the code. Selecting *which*
-serialized members get `TOptional<T>` is a consumer-side (code-generator) concern and
+serialized members get `TTriState<T>` is a consumer-side (code-generator) concern and
 is deliberately out of scope here: the library provides the type; the generator
 decides, opt-in per demonstrated API need, never fleet-wide by default.
 

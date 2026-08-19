@@ -3,11 +3,12 @@
 # File used by create-github-issues.ps1
 # dev-automation-tooling script & document reference: C:\code\dev-automation-tooling
 ---
-Title: Implement TOptional<T> tri-state presence type composed over TNullable<T>
+Title: Implement TTriState<T> tri-state presence type composed over TNullable<T>
 Issue: #1
+Status: closed
 Labels: enhancement, design
 Body:
-Add a three-state (Unset / Null / Value) presence type, `TOptional<T>`, for
+Add a three-state (Unset / Null / Value) presence type, `TTriState<T>`, for
 serialization surfaces that must distinguish "field omitted" from "field explicitly
 null" -- JSON Merge Patch and AWS update-to-clear semantics, where `null` means "clear
 this attribute" and absent means "leave unchanged". This is the structured carrier for
@@ -22,7 +23,7 @@ are orthogonal. Widening `TNullable<T>` to three states would force `null` to me
 "JSON null" and "field omitted", breaking the .NET-parity equality and total ordering of
 invariant I-5. Most AWS DTO fields only ever need omit-vs-value (plain `TNullable<T>` +
 "omit when HasValue = False"), so paying tri-state cost fleet-wide would be wrong:
-default `TNullable<T>`, opt-in `TOptional<T>` is the right cost/benefit. Composing over
+default `TNullable<T>`, opt-in `TTriState<T>` is the right cost/benefit. Composing over
 `TNullable<T>` (rather than a flat three-valued enum) keeps one source of truth for
 null-vs-value and lets the RTTI bridge reuse the `TNullable` handling it already has.
 
@@ -33,55 +34,55 @@ State -> wire mapping (zero value is the natural default; no separate unset sent
 
 Design requirements:
 
-1. Compose, do not replace. `TOptional<T>` holds a presence flag plus a nested
+1. Compose, do not replace. `TTriState<T>` holds a presence flag plus a nested
    `TNullable<T>` (which stays the single source of truth for null-vs-value).
 
-2. Own Initialize. `TOptional<T>` is a managed record whose outer presence flag is a
+2. Own Initialize. `TTriState<T>` is a managed record whose outer presence flag is a
    plain Boolean, so it needs its own `class operator Initialize` setting the flag
    False; the inner `TNullable<T>` chains its own Initialize automatically. Presence
    flag = False is the Unset zero state. Stays Delphi 10.4+ (invariant I-1).
 
-3. Ergonomics -- do not ship `opt.Value.Value`. That double-hop (TOptional.Value ->
+3. Ergonomics -- do not ship `opt.Value.Value`. That double-hop (TTriState.Value ->
    TNullable.Value) is a trap. Name the inner field `Nullable: TNullable<T>` and expose
-   flattened accessors on `TOptional<T>`: `IsUnset`, `IsNull`, `HasValue`, `Value`.
+   flattened accessors on `TTriState<T>`: `IsUnset`, `IsNull`, `HasValue`, `Value`.
    Reconsider the presence field name: `Assigned` collides visually with the `Assigned()`
    intrinsic -- prefer `IsSet` or `Present` for "participates in the payload".
 
 Acceptance criteria:
-- [ ] `TOptional<T>` record composing `TNullable<T>` with an `Initialize` operator that
+- [ ] `TTriState<T>` record composing `TNullable<T>` with an `Initialize` operator that
       leaves a freshly declared instance in the Unset state.
 - [ ] Assignment paths: default -> Unset; `:= NullValue` -> Null; `:= someT` -> Value.
 - [ ] Flattened accessors `IsUnset` / `IsNull` / `HasValue` / `Value` (no `opt.Value.Value`).
 - [ ] Compiles on the Delphi 10.4 floor.
 - [ ] Documented alongside the invariant doc; I-13 references this type.
-- [ ] The "which members get TOptional" selection rule is explicitly NOT in scope here
+- [ ] The "which members get TTriState" selection rule is explicitly NOT in scope here
       (belongs to the code-generator consumer; opt-in per demonstrated API need).
 ---
-Title: Extend radNullable.Rtti to recognize TOptional<T> in the serialization bridge
+Title: Extend radNullable.Rtti to recognize TTriState<T> in the serialization bridge
 Issue: #2
 Labels: enhancement
 Body:
-Once `TOptional<T>` exists, the RTTI bridge must recognize and round-trip it so an
+Once `TTriState<T>` exists, the RTTI bridge must recognize and round-trip it so an
 RTTI-driven serializer can honour the three-state (omit / null / value) contract.
-Additive to the existing `TNullableRtti` runtime layer; depends on the `TOptional<T>`
+Additive to the existing `TNullableRtti` runtime layer; depends on the `TTriState<T>`
 implementation ticket.
 
 Scope:
 
-1. `Inspect` (or a companion) must detect a `TOptional<T>` type by name + shape, the
+1. `Inspect` (or a companion) must detect a `TTriState<T>` type by name + shape, the
    same belt-and-braces approach used for `TNullable<T>` (invariant I-12): a record
-   named `TOptional<...>` carrying the presence flag and a nested `TNullable<T>` field.
+   named `TTriState<...>` carrying the presence flag and a nested `TNullable<T>` field.
 
 2. Runtime read/write of both the presence flag and the nested `TNullable<T>` through
-   RTTI, relying on `{$RTTI EXPLICIT FIELDS ...}` being present on `TOptional<T>` as it
+   RTTI, relying on `{$RTTI EXPLICIT FIELDS ...}` being present on `TTriState<T>` as it
    is on `TNullable<T>` (invariant I-2).
 
 3. The per-member serializer branch becomes three-way:
    - plain / `TNullable<T>` -> omit-or-value (existing behaviour)
-   - `TOptional<T>`         -> omit (Unset) / null (Null) / value (Value)
+   - `TTriState<T>`         -> omit (Unset) / null (Null) / value (Value)
 
 Acceptance criteria:
-- [ ] `Inspect` recognizes `TOptional<T>` by name and shape; rejects look-alikes.
+- [ ] `Inspect` recognizes `TTriState<T>` by name and shape; rejects look-alikes.
 - [ ] Runtime helpers read/write the presence flag and nested nullable via RTTI.
 - [ ] Serializer emits: omit for Unset, JSON null for Null, encoded value for Value.
 - [ ] Existing `TNullable<T>` paths are unchanged (regression-safe, purely additive).
@@ -137,7 +138,7 @@ Status: closed
 Labels: test
 Body:
 Add DUnitX coverage for the `TNullableRtti` bridge in `radNullable.Rtti.pas` -- the
-compile-time and runtime conversion layers. Depends on nothing in the TOptional work;
+compile-time and runtime conversion layers. Depends on nothing in the TTriState work;
 complements the core-type ticket. Tests map back to invariants I-2, I-9, I-10, I-11,
 I-12 in `docs/dev-note--design-invariants.md`.
 
