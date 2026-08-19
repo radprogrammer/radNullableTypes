@@ -1,0 +1,254 @@
+# Dev Note -- Design Invariants
+
+Internal architecture notes for **radNullableTypes**
+
+Design invariants are rules that must hold across all components of the system.
+
+They are different from implementation details:
+- Implementation details may change as the code evolves.
+- Invariants must remain true regardless of refactoring.
+
+If a future design change requires violating an invariant,
+the invariant must be revised here first before code changes proceed.
+
+Each invariant states:
+- the rule
+- why it exists
+- what breaks if it is violated
+
+The two units are deliberately layered so that merely declaring a nullable field
+does not pull heavy RTLs into the declaring unit:
+
+- `radNullable.pas` -- the core `TNullable<T>` record, depending only on
+  `System.SysUtils`, `System.TypInfo`, `System.Generics.Defaults`.
+- `radNullable.Rtti.pas` -- all `Variant` / `TValue` / JSON conversions, isolated
+  behind `TNullableRtti` so the core stays free of `System.Rtti`, `System.Variants`,
+  and `System.JSON`.
+
+---
+
+## I-1: Delphi 10.4 Sydney is a hard floor
+
+Rule:
+The library requires Delphi 10.4 Sydney (`CompilerVersion >= 34.0`) or later.
+`radNullable.pas` issues a `{$MESSAGE FATAL}` below that version and must not be
+made to compile on an earlier one by weakening the design.
+
+Why it exists:
+The custom managed-record `Initialize` operator (10.4+) is what guarantees a
+freshly declared `TNullable<T>` local reads as null rather than stack garbage.
+Without it, a record with no managed fields (e.g. `TNullable<Integer>`) declared
+as a local would start with whatever was on the stack.
+
+What breaks if violated:
+On earlier compilers a declared-but-unassigned nullable reads as a nondeterministic
+value/null, so `IsNull` / `HasValue` are unreliable and the entire null-safety
+contract collapses silently.
+
+---
+
+## I-2: Private fields are exposed to RTTI on purpose
+
+Rule:
+`radNullable.pas` declares `{$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected,
+vcPublic])}` over `TNullable<T>`, exposing `FValue` / `FHasValue`. This directive
+must not be removed or narrowed.
+
+Why it exists:
+The entire runtime layer of `radNullable.Rtti` (`Inspect`, `IsNullable`,
+`TryGetInstanceValue`, `SetInstanceValue`, ...) reads and writes those private
+fields through RTTI, and RTTI-driven serializers reach them to persist a nullable
+at all. Without the directive a `TNullable<T>` serializes as an empty object.
+
+What breaks if violated:
+`Inspect` silently stops recognising nullables: every `IsNullable` call returns
+False with no error, all runtime conversions fail to find the fields, and serializers
+emit empty objects. The failure is invisible -- no exception, just wrong output.
+
+---
+
+## I-3: Conversion direction is asymmetric -- implicit in, explicit out
+
+Rule:
+`Implicit` operators convert a value (or the null sentinel) *into* `TNullable<T>`.
+Converting *out* to the bare `T` is `Explicit` only. The implicit unwrap
+(`TNullable<T>` -> `T`) is gated behind the `NULLABLE_IMPLICIT_UNWRAP` define,
+which is off by default and exists solely as a migration aid.
+
+Why it exists:
+An implicit unwrap lets a null escape into ordinary code with no visible null check,
+and it reintroduces operator-resolution ambiguity in comparisons (the compiler is
+free to either lift the right-hand `T` or unwrap the left-hand nullable). Requiring
+an explicit cast out keeps null from leaking silently and makes the unwrap a
+deliberate, greppable act.
+
+What breaks if violated:
+Nulls propagate into code that never checked for them, surfacing as an
+`ENullableValueMissing` far from the assignment that introduced them -- or, with the
+migration define on, as version-dependent comparison results.
+
+---
+
+## I-4: Mixed comparison operators must be provided symmetrically
+
+Rule:
+Equality and inequality operators are declared for all three operand shapes --
+`TNullable<T>` vs `TNullable<T>`, `TNullable<T>` vs `T`, and `T` vs `TNullable<T>`
+-- plus the `TNullValue` sentinel pairings. The full set must stay symmetric; do not
+drop a side.
+
+Why it exists:
+Without both sides present, the compiler is free to either lift the bare `T` into a
+nullable or unwrap the nullable to a `T`, and which it picks has varied by compiler
+version. The explicit mixed overloads make comparisons resolve deterministically.
+
+What breaks if violated:
+`N = SomeValue` compiles to different semantics on different Delphi versions, or
+fails to compile, depending on which coercion the compiler selects.
+
+---
+
+## I-5: Null semantics are .NET-style, not SQL three-valued logic
+
+Rule:
+`null = null` is True (two nulls are equal). Ordering is a *total* order in which
+null sorts below every value: `Null < AnyValue` is True (not Unknown). `CompareTo`
+is the single source of truth from which all four ordering operators (`<`, `<=`,
+`>`, `>=`) derive.
+
+Why it exists:
+The type mirrors .NET `Nullable<T>` and must be usable as a dictionary key and a
+sort key, which requires a total, reflexive equality and a total order. SQL's
+three-valued logic (where `null = null` and `null < x` are both Unknown) cannot
+provide that.
+
+What breaks if violated:
+Nullables become unusable as keys/sort keys (a partial order breaks sorted
+collections); code that assumes .NET semantics gets surprising results; and if the
+ordering operators stop deriving from `CompareTo` they can disagree with each other.
+
+---
+
+## I-6: Initialize sets only FHasValue and never touches FValue
+
+Rule:
+The `Initialize` operator must set `FHasValue := False` and must not assign to
+`FValue`.
+
+Why it exists:
+The compiler has already zero-initialized any managed part of `FValue` before
+`Initialize` runs. Assigning over a string or interface field that has not yet been
+initialized would operate on a garbage reference and corrupt a reference count.
+
+What breaks if violated:
+Reference-count corruption for any `T` with managed fields (`string`, interfaces,
+dynamic arrays) -- manifesting as heap corruption or premature frees far from the
+declaration site.
+
+---
+
+## I-7: Clearing a nullable also clears its stored value
+
+Rule:
+`Clear` (and the runtime `SetInstanceNull`) must reset `FValue` to `Default(T)` in
+addition to setting `FHasValue := False`.
+
+Why it exists:
+If a managed `T` (string, interface, object reference held by value) were left in
+`FValue` behind a null flag, the nullable would keep that resource alive invisibly.
+
+What breaks if violated:
+A null nullable silently pins a string/interface/object alive, causing memory leaks
+or delayed releases that are hard to trace back to a "cleared" value.
+
+---
+
+## I-8: TNullableComparer<T> is required for use as a key or sort key
+
+Rule:
+When a `TNullable<T>` is used as a dictionary key or in a sorted collection, callers
+must supply `TNullableComparer<T>` (which delegates to the record's own `Equals` /
+`GetHashCode` / `CompareTo`). The stock record comparer must not be relied on.
+
+Why it exists:
+The default `TEqualityComparer` for records falls back to a byte-wise comparison,
+which is wrong for any `T` with managed fields and does not honour the null-equality
+and hashing rules in I-5.
+
+What breaks if violated:
+Two logically equal nullables hash or compare as unequal (or vice versa), producing
+missed dictionary lookups and mis-sorted collections for any managed `T`.
+
+---
+
+## I-9: The JSON layer cannot express "absent" vs "null"
+
+Rule:
+`TNullableRtti.ToJSON` emits `TJSONNull` for a null nullable; a two-state nullable
+has no third "absent" state. A serializer that must distinguish "omit the property"
+from "emit null" (JSON Merge Patch, most cloud PATCH endpoints) must test `HasValue`
+itself and skip the property before calling the JSON layer.
+
+Why it exists:
+`TNullable<T>` is a two-state type (value / null). The absent-vs-null distinction is
+a three-state concept the type deliberately does not model, so it cannot be
+synthesized inside the conversion layer.
+
+What breaks if violated:
+A caller that expects the JSON layer to omit null properties instead emits explicit
+`null`s, overwriting fields on a PATCH endpoint that should have been left untouched.
+
+---
+
+## I-10: JSON ownership -- returned values are the caller's, passed values are not
+
+Rule:
+Every `TNullableRtti` function that returns a `TJSONValue` returns a newly allocated
+instance owned by the caller. Functions that accept a `TJSONValue` do not take
+ownership of it.
+
+Why it exists:
+A single, consistent ownership rule across the JSON layer is what lets callers reason
+about lifetimes without inspecting each function.
+
+What breaks if violated:
+Double-frees (if the caller assumes the callee owns a passed value) or leaks (if the
+caller assumes the callee freed a returned value).
+
+---
+
+## I-11: TNullableRtti keeps its RTTI context open for its lifetime
+
+Rule:
+`TNullableRtti` holds one `TRttiContext` open via `KeepContext` for the life of the
+class, caches one `TNullableTypeInfo` per `PTypeInfo` behind a critical section, and
+those cached `TRttiField` references are handed out to callers.
+
+Why it exists:
+`TRttiField` references are only valid while the owning `TRttiContext` pool is alive.
+Caching them (for performance) is only sound because the context is deliberately kept
+open; dropping the context would invalidate every cached field.
+
+What breaks if violated:
+Cached `TRttiField` handles dangle after the context pool is released, so runtime
+field reads/writes corrupt memory or raise; without the lock the cache races under
+concurrent first-inspection of the same type.
+
+---
+
+## I-12: Inspect recognises a nullable by name AND shape, not either alone
+
+Rule:
+`Inspect` classifies a type as a nullable only when it is a `tkRecord` whose name
+starts with `TNullable<` AND which has an `FValue` field and an `FHasValue` field of
+type `Boolean`. Both the name check and the shape check must remain.
+
+Why it exists:
+Either check alone is too loose: an unrelated record could happen to have
+`FValue`/`FHasValue` fields, and a future renaming scheme could change the type name.
+Requiring both keeps false positives out of the RTTI-driven path.
+
+What breaks if violated:
+A foreign record is mistaken for a nullable (name-only) and its fields are written
+through, or a legitimately-shaped nullable is missed (shape-only) after a rename --
+either way the runtime layer operates on the wrong memory.
