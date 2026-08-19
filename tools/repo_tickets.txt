@@ -3,3 +3,175 @@
 # File used by create-github-issues.ps1
 # dev-automation-tooling script & document reference: C:\code\dev-automation-tooling
 ---
+Title: Implement TOptional<T> tri-state presence type composed over TNullable<T>
+Issue: #1
+Labels: enhancement, design
+Body:
+Add a three-state (Unset / Null / Value) presence type, `TOptional<T>`, for
+serialization surfaces that must distinguish "field omitted" from "field explicitly
+null" -- JSON Merge Patch and AWS update-to-clear semantics, where `null` means "clear
+this attribute" and absent means "leave unchanged". This is the structured carrier for
+the third state that two-state `TNullable<T>` deliberately cannot express (see
+design-invariant I-9) and is governed by the new invariant I-13
+(`docs/dev-note--design-invariants.md`).
+
+Context / why a distinct type (not a wider TNullable):
+
+The value axis (null vs. value) and the presence axis (absent vs. present in a payload)
+are orthogonal. Widening `TNullable<T>` to three states would force `null` to mean both
+"JSON null" and "field omitted", breaking the .NET-parity equality and total ordering of
+invariant I-5. Most AWS DTO fields only ever need omit-vs-value (plain `TNullable<T>` +
+"omit when HasValue = False"), so paying tri-state cost fleet-wide would be wrong:
+default `TNullable<T>`, opt-in `TOptional<T>` is the right cost/benefit. Composing over
+`TNullable<T>` (rather than a flat three-valued enum) keeps one source of truth for
+null-vs-value and lets the RTTI bridge reuse the `TNullable` handling it already has.
+
+State -> wire mapping (zero value is the natural default; no separate unset sentinel):
+- default / Initialize -> Unset -> omit the property
+- opt := NullValue      -> Null  -> emit "field": null
+- opt := someT          -> Value -> emit "field": <value>
+
+Design requirements:
+
+1. Compose, do not replace. `TOptional<T>` holds a presence flag plus a nested
+   `TNullable<T>` (which stays the single source of truth for null-vs-value).
+
+2. Own Initialize. `TOptional<T>` is a managed record whose outer presence flag is a
+   plain Boolean, so it needs its own `class operator Initialize` setting the flag
+   False; the inner `TNullable<T>` chains its own Initialize automatically. Presence
+   flag = False is the Unset zero state. Stays Delphi 10.4+ (invariant I-1).
+
+3. Ergonomics -- do not ship `opt.Value.Value`. That double-hop (TOptional.Value ->
+   TNullable.Value) is a trap. Name the inner field `Nullable: TNullable<T>` and expose
+   flattened accessors on `TOptional<T>`: `IsUnset`, `IsNull`, `HasValue`, `Value`.
+   Reconsider the presence field name: `Assigned` collides visually with the `Assigned()`
+   intrinsic -- prefer `IsSet` or `Present` for "participates in the payload".
+
+Acceptance criteria:
+- [ ] `TOptional<T>` record composing `TNullable<T>` with an `Initialize` operator that
+      leaves a freshly declared instance in the Unset state.
+- [ ] Assignment paths: default -> Unset; `:= NullValue` -> Null; `:= someT` -> Value.
+- [ ] Flattened accessors `IsUnset` / `IsNull` / `HasValue` / `Value` (no `opt.Value.Value`).
+- [ ] Compiles on the Delphi 10.4 floor.
+- [ ] Documented alongside the invariant doc; I-13 references this type.
+- [ ] The "which members get TOptional" selection rule is explicitly NOT in scope here
+      (belongs to the code-generator consumer; opt-in per demonstrated API need).
+---
+Title: Extend radNullable.Rtti to recognize TOptional<T> in the serialization bridge
+Issue: #2
+Labels: enhancement
+Body:
+Once `TOptional<T>` exists, the RTTI bridge must recognize and round-trip it so an
+RTTI-driven serializer can honour the three-state (omit / null / value) contract.
+Additive to the existing `TNullableRtti` runtime layer; depends on the `TOptional<T>`
+implementation ticket.
+
+Scope:
+
+1. `Inspect` (or a companion) must detect a `TOptional<T>` type by name + shape, the
+   same belt-and-braces approach used for `TNullable<T>` (invariant I-12): a record
+   named `TOptional<...>` carrying the presence flag and a nested `TNullable<T>` field.
+
+2. Runtime read/write of both the presence flag and the nested `TNullable<T>` through
+   RTTI, relying on `{$RTTI EXPLICIT FIELDS ...}` being present on `TOptional<T>` as it
+   is on `TNullable<T>` (invariant I-2).
+
+3. The per-member serializer branch becomes three-way:
+   - plain / `TNullable<T>` -> omit-or-value (existing behaviour)
+   - `TOptional<T>`         -> omit (Unset) / null (Null) / value (Value)
+
+Acceptance criteria:
+- [ ] `Inspect` recognizes `TOptional<T>` by name and shape; rejects look-alikes.
+- [ ] Runtime helpers read/write the presence flag and nested nullable via RTTI.
+- [ ] Serializer emits: omit for Unset, JSON null for Null, encoded value for Value.
+- [ ] Existing `TNullable<T>` paths are unchanged (regression-safe, purely additive).
+---
+Title: Core TNullable<T> test coverage (radNullable.pas)
+Issue: #3
+Status: closed
+Labels: test
+Body:
+Build out the DUnitX suite for the core `TNullable<T>` type in `radNullable.pas`. A
+test harness already exists (`test/radNullable.Tests.dproj`) with a smoke fixture that
+validates the build; this ticket adds the real coverage. Each test should map back to a
+design invariant in `docs/dev-note--design-invariants.md` so the suite becomes the
+executable form of the invariant doc -- a refactor that breaks an invariant fails a test.
+
+New fixture(s) live under `test/` (e.g. `Test.radNullable.Core.pas`), self-register via
+`TDUnitX.RegisterTestFixture`, and are added to the `.dpr` uses clause. Use the house
+DUnitX conventions: append `CI` to `DCC_Define` when building headless, and cast integer
+literals in `Assert.AreEqual` to `NativeInt` where the overload is ambiguous (Delphi 12+).
+
+Coverage:
+- Initialize: a freshly declared local reads as null for a value `T` (Integer) and a
+  managed `T` (string, interface) -- I-1, I-6.
+- Create / implicit-from-`T` sets HasValue; implicit-from-`NullValue` clears -- I-3.
+- Clear resets the stored value: a cleared `TNullable<IInterface>` / `TNullable<string>`
+  releases its reference (refcount- or free-notification-observable) -- I-7.
+- Value getter raises `ENullableValueMissing` when null; setter marks HasValue even when
+  assigning `Default(T)`.
+- Explicit conversion out raises when null; with `NULLABLE_IMPLICIT_UNWRAP` off, an
+  implicit unwrap must not compile (documented, not an automated assertion) -- I-3.
+- TryGetValue (true+value / false+Default) and both ValueOrDefault overloads.
+- Equals: both-null -> true; one-null -> false; both-value equal/unequal; managed `T`.
+  Equals(T) overload. -- I-5.
+- CompareTo: null < value, value > null, null = null = 0, and value ordering -- I-5.
+- GetHashCode: null hashes to 0; equal values hash equal (consistent with Equals).
+- All comparison-operator shapes resolve and are symmetric: `TNullable`/`TNullable`,
+  `TNullable`/`T`, `T`/`TNullable`, and the `TNullValue` sentinel pairings -- I-4.
+- Ordering operators (`<`, `<=`, `>`, `>=`) agree with CompareTo -- I-5.
+- `TNullableComparer<T>` used as a `TDictionary` key with a managed `T` (string) proves
+  the stock byte-wise record fallback is bypassed (equal keys collide correctly) -- I-8.
+
+Acceptance criteria:
+- [ ] Fixture(s) added, registered, and wired into the `.dpr`; smoke test still passes.
+- [ ] Every core invariant (I-1, I-3..I-8) has at least one covering test. I-2 (RTTI
+      EXPLICIT FIELDS) only manifests through the RTTI bridge and is covered by #4.
+- [ ] Managed-`T` refcount behaviour for Initialize/Clear is asserted, not assumed.
+- [ ] Suite builds and passes headless with the `CI` define via `Invoke-DelphiBuild`.
+- [ ] Test count reported in the commit message.
+---
+Title: radNullable.Rtti bridge test coverage (Variant / TValue / JSON)
+Issue: #4
+Labels: test
+Body:
+Add DUnitX coverage for the `TNullableRtti` bridge in `radNullable.Rtti.pas` -- the
+compile-time and runtime conversion layers. Depends on nothing in the TOptional work;
+complements the core-type ticket. Tests map back to invariants I-2, I-9, I-10, I-11,
+I-12 in `docs/dev-note--design-invariants.md`.
+
+New fixture(s) under `test/` (e.g. `Test.radNullable.Rtti.pas`), registered and added to
+the `.dpr` uses clause, same DUnitX conventions as the core ticket.
+
+Compile-time layer:
+- ToVariant / FromVariant / TryFromVariant: null <-> `Variants.Null`; value round-trip;
+  a Variant that cannot become `T` raises (FromVariant) / returns False (TryFromVariant).
+- ToValue / FromValue: `TValue.Empty` <-> null; value round-trip.
+- ToJSON emits `TJSONNull` for a null nullable (I-9); FromJSON maps nil and `TJSONNull`
+  to null; value round-trip. Caller owns every returned `TJSONValue` (I-10) -- assert no
+  leak (free the result; run under FastMM/leak reporting if available).
+- AsString: returns the null text when null; ISO-8601 for date/time types.
+
+Runtime layer:
+- Inspect / IsNullable recognizes `TNullable<T>` by name AND shape, and rejects both a
+  non-nullable type and a look-alike record with `FValue`/`FHasValue` fields (I-12).
+- GetValueType returns the inner `T`; nil for a non-nullable.
+- InstanceHasValue / TryGetInstanceValue against a live record instance.
+- SetInstanceValue with an exact-type value and with a cross-type value that must cast
+  (e.g. Int64 -> `TNullable<Integer>`); SetInstanceNull clears the managed value (I-7).
+- MakeNull / MakeNullable box correctly from a bare `PTypeInfo`.
+- Scalar JSON mapping round-trips per kind, covering the fiddly ones explicitly:
+  `UInt64` above 2^53 (precision preserved via decimal text), `TDateTime`/`TDate`/`TTime`
+  (ISO-8601), `Currency`, Boolean, enum (name), string/char, `TGUID`.
+- `DateTimesAreUTC` toggle changes the `TDateTime` encoding as documented.
+- Inspect caching: repeated calls for the same `PTypeInfo` return a consistent result;
+  cached `TRttiField`s stay valid across calls (I-11).
+
+Acceptance criteria:
+- [ ] Fixture(s) added, registered, and wired into the `.dpr`.
+- [ ] Every invariant I-2, I-9, I-10, I-11, I-12 has at least one covering test.
+- [ ] Every scalar kind in ValueToJSON / JSONToValue round-trips, UInt64 > 2^53 included.
+- [ ] JSON ownership asserted (returned values freed by the test; no leaks).
+- [ ] Suite builds and passes headless with the `CI` define via `Invoke-DelphiBuild`.
+- [ ] Test count reported in the commit message.
+---

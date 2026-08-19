@@ -194,6 +194,9 @@ Why it exists:
 a three-state concept the type deliberately does not model, so it cannot be
 synthesized inside the conversion layer.
 
+The structured way to carry the third state is a distinct presence type, not a wider
+nullable; see I-13.
+
 What breaks if violated:
 A caller that expects the JSON layer to omit null properties instead emits explicit
 `null`s, overwriting fields on a PATCH endpoint that should have been left untouched.
@@ -252,3 +255,54 @@ What breaks if violated:
 A foreign record is mistaken for a nullable (name-only) and its fields are written
 through, or a legitimately-shaped nullable is missed (shape-only) after a rename --
 either way the runtime layer operates on the wrong memory.
+
+---
+
+## I-13: Absent-ness is modeled by a distinct presence type, never by overloading null
+
+Rule:
+The value axis (null vs. value) and the presence axis (absent vs. present in a
+payload) are orthogonal and must live in separate types. `TNullable<T>` models only
+the value axis and must never be widened to a third "absent"/"unset" state. A field
+that must distinguish "omitted" from "explicitly null" -- JSON Merge Patch, AWS
+update-to-clear semantics where `null` means "clear this attribute" and absent means
+"leave unchanged" -- is modeled by a distinct presence-carrying type, `TOptional<T>`,
+which **composes** `TNullable<T>` (a presence flag plus a nested `TNullable<T>`)
+rather than replacing or reimplementing it. `TNullable<T>` remains the single source
+of truth for null-vs-value.
+
+The three states map to the wire cleanly, and the zero/`Initialize` state is the
+natural default:
+
+    default / Initialize  -> Unset  -> omit the property
+    opt := NullValue      -> Null   -> emit  "field": null
+    opt := someT          -> Value  -> emit  "field": <value>
+
+No separate "unset" sentinel is needed: the presence flag being False *is* the zero
+state. Because `TOptional<T>` is a managed record whose outer presence flag is a plain
+Boolean, it needs its own `Initialize` (setting the flag False); the inner
+`TNullable<T>` chains its own `Initialize` automatically. This keeps the 10.4+ floor
+(I-1).
+
+This invariant is recorded ahead of the `TOptional<T>` implementation, per the
+standing rule that the invariant doc is revised before the code. Selecting *which*
+serialized members get `TOptional<T>` is a consumer-side (code-generator) concern and
+is deliberately out of scope here: the library provides the type; the generator
+decides, opt-in per demonstrated API need, never fleet-wide by default.
+
+Why it exists:
+Following from I-9, a two-state nullable cannot express absent-vs-null; that
+distinction is a property of the wire/patch protocol, not of the value. Folding it
+into `TNullable<T>` would force `null` to mean both "JSON null" and "field omitted",
+which destroys the .NET-parity equality and total ordering of I-5 (two distinct
+"empty" states have no well-defined `=` or sort position) and collapses the very
+distinction I-9 depends on. Composing rather than flattening into a three-valued enum
+keeps one code path for null-vs-value and lets the RTTI bridge reuse the `TNullable`
+handling it already has.
+
+What breaks if violated:
+If absent-ness is pushed into `TNullable<T>` (or a flat three-valued enum replaces the
+composition), the serializer emits explicit `null` where it meant to omit -- clobbering
+a field on a PATCH/update endpoint that should have been left unchanged (the I-9
+failure mode, now structural) -- and `null = null` equality plus the total order of I-5
+become ill-defined across the two "empty" states.

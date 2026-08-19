@@ -1,0 +1,36 @@
+﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+    <PropertyGroup>
+        <ProjectGuid>{CB60379D-D277-4248-A384-50288CBCA772}</ProjectGuid>
+    </PropertyGroup>
+    <ItemGroup>
+        <Projects Include="test\radNullable.Tests.dproj">
+            <Dependencies/>
+        </Projects>
+    </ItemGroup>
+    <ProjectExtensions>
+        <Borland.Personality>Default.Personality.12</Borland.Personality>
+        <Borland.ProjectType/>
+        <BorlandProject>
+            <Default.Personality/>
+        </BorlandProject>
+    </ProjectExtensions>
+    <Target Name="radNullable_Tests">
+        <MSBuild Projects="test\radNullable.Tests.dproj"/>
+    </Target>
+    <Target Name="radNullable_Tests:Clean">
+        <MSBuild Projects="test\radNullable.Tests.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="radNullable_Tests:Make">
+        <MSBuild Projects="test\radNullable.Tests.dproj" Targets="Make"/>
+    </Target>
+    <Target Name="Build">
+        <CallTarget Targets="radNullable_Tests"/>
+    </Target>
+    <Target Name="Clean">
+        <CallTarget Targets="radNullable_Tests:Clean"/>
+    </Target>
+    <Target Name="Make">
+        <CallTarget Targets="radNullable_Tests:Make"/>
+    </Target>
+    <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
+</Project>
