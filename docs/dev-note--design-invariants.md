@@ -242,14 +242,20 @@ concurrent first-inspection of the same type.
 ## I-12: Inspect recognises a nullable by name AND shape, not either alone
 
 Rule:
-`Inspect` classifies a type as a nullable only when it is a `tkRecord` whose name
-starts with `TNullable<` AND which has an `FValue` field and an `FHasValue` field of
-type `Boolean`. Both the name check and the shape check must remain.
+`Inspect` classifies a type as a nullable only when it is a record whose name starts
+with `TNullable<` AND which has an `FValue` field and an `FHasValue` field of type
+`Boolean`. Both the name check and the shape check must remain. The record-kind gate
+must accept `tkMRecord` as well as `tkRecord`: `TNullable<T>` declares the `Initialize`
+operator required by I-1, which makes every instantiation a MANAGED record
+(`tkMRecord`), never a plain `tkRecord`. Gating on `tkRecord` alone silently rejects
+every real nullable -- the exact I-1-vs-recognition conflict that left the runtime
+layer non-functional until the test suite caught it.
 
 Why it exists:
 Either check alone is too loose: an unrelated record could happen to have
 `FValue`/`FHasValue` fields, and a future renaming scheme could change the type name.
-Requiring both keeps false positives out of the RTTI-driven path.
+Requiring both keeps false positives out of the RTTI-driven path. The `tkMRecord`
+allowance exists because I-1 guarantees the type is always a managed record.
 
 What breaks if violated:
 A foreign record is mistaken for a nullable (name-only) and its fields are written

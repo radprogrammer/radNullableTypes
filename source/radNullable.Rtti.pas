@@ -227,7 +227,11 @@ begin
     FLock.Leave;
   end;
 
-  if ATypeInfo^.Kind = tkRecord then
+  { A TNullable<T> is always a MANAGED record (it declares the Initialize operator
+    required since 10.4, see design-invariant I-1), so its TTypeKind is tkMRecord,
+    not tkRecord. Accept both: a hypothetical non-managed nullable would still be
+    tkRecord, and gating on tkRecord alone silently rejects every real nullable. }
+  if ATypeInfo^.Kind in [tkRecord, tkMRecord] then
   begin
     LType := FContext.GetType(ATypeInfo);
     { Name check plus shape check. Either alone would be too loose: another
@@ -530,6 +534,7 @@ class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSO
 var
   LText: string;
   LOrdinal: Integer;
+  LFS: TFormatSettings;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot decode a value with no type information');
@@ -551,11 +556,23 @@ begin
         Result := TValue.From<TDateTime>(
           ISO8601ToDate((AJSON as TJSONString).Value, FDateTimesAreUTC))
       else if ATypeInfo = System.TypeInfo(TDate) then
-        Result := TValue.From<TDate>(
-          StrToDate((AJSON as TJSONString).Value, TFormatSettings.Invariant))
+      begin
+        { Parse the ISO text ValueToJSON produced ('yyyy-mm-dd'). Invariant uses
+          '/' as the date separator, so it cannot parse a '-'-separated ISO date. }
+        LFS := TFormatSettings.Invariant;
+        LFS.DateSeparator := '-';
+        LFS.ShortDateFormat := 'yyyy-MM-dd';
+        Result := TValue.From<TDate>(StrToDate((AJSON as TJSONString).Value, LFS));
+      end
       else if ATypeInfo = System.TypeInfo(TTime) then
-        Result := TValue.From<TTime>(
-          StrToTime((AJSON as TJSONString).Value, TFormatSettings.Invariant))
+      begin
+        { Matches the 'hh:nn:ss.zzz' ISO text ValueToJSON produced. }
+        LFS := TFormatSettings.Invariant;
+        LFS.TimeSeparator := ':';
+        LFS.ShortTimeFormat := 'HH:mm';
+        LFS.LongTimeFormat := 'HH:mm:ss.zzz';
+        Result := TValue.From<TTime>(StrToTime((AJSON as TJSONString).Value, LFS));
+      end
       else if ATypeInfo = System.TypeInfo(Currency) then
         Result := TValue.From<Currency>((AJSON as TJSONNumber).AsDouble)
       else

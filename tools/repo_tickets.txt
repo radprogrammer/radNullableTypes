@@ -133,6 +133,7 @@ Acceptance criteria:
 ---
 Title: radNullable.Rtti bridge test coverage (Variant / TValue / JSON)
 Issue: #4
+Status: closed
 Labels: test
 Body:
 Add DUnitX coverage for the `TNullableRtti` bridge in `radNullable.Rtti.pas` -- the
@@ -174,4 +175,52 @@ Acceptance criteria:
 - [ ] JSON ownership asserted (returned values freed by the test; no leaks).
 - [ ] Suite builds and passes headless with the `CI` define via `Invoke-DelphiBuild`.
 - [ ] Test count reported in the commit message.
+---
+Title: TNullableRtti.Inspect rejects managed records (tkMRecord) -- runtime RTTI layer never recognized any nullable
+Issue: #5
+Status: closed
+Labels: bug
+Body:
+Discovered by the #4 test suite. The entire runtime RTTI layer of `TNullableRtti`
+(`IsNullable`, `GetValueType`, `InstanceHasValue`, `TryGetInstanceValue`,
+`SetInstanceValue`, `SetInstanceNull`, `MakeNull`, `MakeNullable`) silently failed for
+*every* nullable and had never been exercised until this suite existed.
+
+Root cause: `TNullable<T>` declares the `Initialize` operator required since Delphi 10.4
+(design-invariant I-1), which makes it a MANAGED record. A managed record's `TTypeKind`
+is `tkMRecord` (ordinal 22), not `tkRecord` (ordinal 14). `Inspect` gated its whole
+name+shape check behind `ATypeInfo^.Kind = tkRecord`, so it returned "not a nullable"
+for every real `TNullable<T>`, then cached that result. This is a direct conflict
+between I-1 (mandates the managed-record operator) and the recognition code.
+
+Fix: accept both kinds -- `if ATypeInfo^.Kind in [tkRecord, tkMRecord]`. `tkMRecord`
+has existed since 10.4, so it is safe on the supported floor. Fixed and validated in
+this session by Test.radNullable.Rtti; recognition and all runtime-instance tests pass.
+
+Acceptance criteria:
+- [ ] `Inspect` / `IsNullable` recognize `TNullable<T>` (a managed record).
+- [ ] The runtime instance + MakeNullable tests in the #4 suite pass.
+- [ ] Verified to still compile on the Delphi 10.4 floor (tkMRecord available).
+---
+Title: TNullableRtti.JSONToValue cannot parse ISO date/time (uses Invariant '/' settings)
+Issue: #6
+Status: closed
+Labels: bug
+Body:
+Discovered by the #4 test suite. `ValueToJSON` encodes `TDate` as `yyyy-mm-dd` and
+`TTime` as `hh:nn:ss.zzz`, but `JSONToValue` decoded them with
+`TFormatSettings.Invariant`, whose `DateSeparator` is `/` and `ShortDateFormat` is
+`MM/dd/yyyy`. So every `TDate` decode raised "'2026-08-19' is not a valid date", and
+`TTime` decode was untested and equally fragile -- the encode and decode halves used
+mismatched formats.
+
+Fix: decode with ISO-aware `TFormatSettings` (DateSeparator `-`, ShortDateFormat
+`yyyy-MM-dd`; TimeSeparator `:`, LongTimeFormat `HH:mm:ss.zzz`) that matches what
+`ValueToJSON` emits. Round-trip now holds for both `TDate` and `TTime`. Fixed and
+validated in this session.
+
+Acceptance criteria:
+- [ ] `TDate` JSON round-trip (encode -> decode) returns the original date.
+- [ ] `TTime` JSON round-trip returns the original time (including milliseconds).
+- [ ] `TDateTime` round-trip remains correct (unchanged; already used ISO8601ToDate).
 ---
