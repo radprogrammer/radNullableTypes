@@ -339,6 +339,20 @@ var
   J: TJSONValue;
   LCur: Currency;
 begin
+  { A large 4-decimal value with more significant digits than Double can hold,
+    built from text so no precision is lost at the literal stage. The old
+    AsCurrency->Double->AsCurrency path corrupted this; CurrToStr/StrToCurr keeps
+    it exact. Currency '=' is an exact fixed-point comparison. }
+  LCur := StrToCurr('123456789012345.6789', TFormatSettings.Invariant);
+  J := TNullableRtti.ValueToJSON(TypeInfo(Currency), TValue.From<Currency>(LCur));
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Currency), J).AsCurrency = LCur,
+      'exact 4-decimal Currency must survive the JSON round-trip');
+  finally
+    J.Free;
+  end;
+
+  // A small value still round-trips.
   LCur := 12345.6789;
   J := TNullableRtti.ValueToJSON(TypeInfo(Currency), TValue.From<Currency>(LCur));
   try

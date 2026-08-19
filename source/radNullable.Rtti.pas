@@ -252,6 +252,10 @@ begin
     end;
   end;
 
+  { Benign race: two threads can both miss the cache above and compute the same
+    ATypeInfo concurrently. The result is idempotent -- GetField returns the same
+    TRttiField pointers from the shared kept-open FContext -- so this overwrite
+    stores identical data either way. Worst case is one wasted recompute. }
   FLock.Enter;
   try
     FCache.AddOrSetValue(ATypeInfo, Result);
@@ -507,7 +511,10 @@ begin
       else if ATypeInfo = System.TypeInfo(TTime) then
         Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
       else if ATypeInfo = System.TypeInfo(Currency) then
-        Result := TJSONNumber.Create(AValue.AsCurrency)
+        { Currency is a fixed-point 4-decimal scaled Int64. TJSONNumber has no
+          Currency constructor, so AsCurrency would bind to the Double overload
+          and lose the exact decimal value. Emit its exact text instead. }
+        Result := TJSONNumber.Create(CurrToStr(AValue.AsCurrency, TFormatSettings.Invariant))
       else
         Result := TJSONNumber.Create(AValue.AsExtended);
 
@@ -515,6 +522,9 @@ begin
       if IsBooleanType(ATypeInfo) then
         Result := TJSONBool.Create(AValue.AsBoolean)
       else
+        { Intentional default: emit the raw Delphi identifier as the wire name.
+          Callers whose wire name cannot be a legal identifier map it in their
+          serializer; there is no generic-correct transform here. See #10. }
         Result := TJSONString.Create(GetEnumName(ATypeInfo, AValue.AsOrdinal));
 
     tkString, tkLString, tkWString, tkUString, tkChar, tkWChar:
@@ -574,7 +584,9 @@ begin
         Result := TValue.From<TTime>(StrToTime((AJSON as TJSONString).Value, LFS));
       end
       else if ATypeInfo = System.TypeInfo(Currency) then
-        Result := TValue.From<Currency>((AJSON as TJSONNumber).AsDouble)
+        { Parse the raw token text, not AsDouble, so the exact 4-decimal value
+          survives (mirror of the CurrToStr encode above). }
+        Result := TValue.From<Currency>(StrToCurr((AJSON as TJSONNumber).Value, TFormatSettings.Invariant))
       else
         Result := TValue.From<Double>((AJSON as TJSONNumber).AsDouble);
 

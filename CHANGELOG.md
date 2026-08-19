@@ -3,6 +3,13 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.10.0
+- Fix: `TNullableRtti` Currency JSON conversion now preserves exact 4-decimal precision. Encode/decode previously routed `Currency` through `Double` (`AsCurrency` bound to the `Double` constructor; decode used `AsDouble`), losing precision for large amounts. Now uses `CurrToStr`/`StrToCurr` off the raw token text, with a precision-stressing round-trip test.
+[#9](https://github.com/radprogrammer/radNullableTypes/issues/9)
+- Document that `ValueToJSON` emits the raw Delphi identifier for non-Boolean enums as an intentional default; wire-name mapping is a consumer/serializer concern (tracked in [#10](https://github.com/radprogrammer/radNullableTypes/issues/10)).
+- No change: `GetIsNull`'s `inline` directive is correct as-is (for a record method it belongs only on the declaration; the compiler rejects it on the implementation).
+[#11](https://github.com/radprogrammer/radNullableTypes/issues/11)
+
 ## v0.1.9.0
 - Add `radNullable.Rtti` bridge test suite (27 tests, 52 total) covering the Variant / TValue / JSON compile-time and runtime RTTI layers.
 [#4](https://github.com/radprogrammer/radNullableTypes/issues/4)
