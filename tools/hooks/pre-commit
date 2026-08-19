@@ -1,0 +1,25 @@
+#!/bin/sh
+
+cat > /tmp/incver.ps1 << 'EOF'
+Write-Host "=== Running Invoke-DelphiIncVer ===" -ForegroundColor Cyan
+
+$result = Invoke-DelphiIncVer `
+    -File "source/radNullable.Info.pas" `
+    -IncVerTarget "Text" `
+    -IncVerStyle "WinVer" `
+    -IncVerPart "patch" `
+    -IncVerPattern "(?m)^\s*Version\s*=\s*'([^']+)';"
+
+if (-not $result.Success) {
+    Write-Host "ERROR: Invoke-DelphiIncVer failed" -ForegroundColor Red
+    exit 1
+}
+
+Write-Host "Version increment successful" -ForegroundColor Green
+EOF
+
+pwsh -NoProfile -NoLogo -File /tmp/incver.ps1 || exit 1
+
+rm -f /tmp/incver.ps1
+
+git add source/radNullable.Info.pas

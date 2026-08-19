@@ -1,0 +1,5 @@
+# Tickets for the private source code repo for RAD Programmer nullable types for Delphi 10.4 and higher
+# Repo remote url: https://github.com/radprogrammer/radNullableTypes
+# File used by create-github-issues.ps1
+# dev-automation-tooling script & document reference: C:\code\dev-automation-tooling
+---
