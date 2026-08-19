@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.12.0
+- `TNullableRtti.JSONToValue` now tolerates numeric fields arriving as quoted JSON strings (the AWS "quoted large long" pattern) for `tkInteger` / `tkInt64` / `Currency` / `Double`, and raises `ENullableConversion` naming the target type and JSON kind on a genuine kind mismatch instead of leaking a raw `EInvalidCast`.
+[#7](https://github.com/radprogrammer/radNullableTypes/issues/7)
+
 ## v0.1.11.0
 - Fix: `TNullableRtti.JSONToValue` now range-checks `tkInteger` decode against the target type's declared ordinal bounds and raises `ENullableConversion` on overflow, instead of silently truncating (e.g. `40000` into a `SmallInt` field). Uses `OrdType` so `Cardinal`'s upper bound is handled correctly.
 [#8](https://github.com/radprogrammer/radNullableTypes/issues/8)

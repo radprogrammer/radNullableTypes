@@ -79,6 +79,7 @@ type
     class function TypeNameOf(ATypeInfo: PTypeInfo): string; static;
     class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
     class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
+    class function NumericText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
   public
     /// <summary>
     ///   Describes a type, returning a record whose IsNullable is False when
@@ -540,12 +541,30 @@ begin
   end;
 end;
 
+class function TNullableRtti.NumericText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string;
+begin
+  { Accept a JSON number or a quoted numeric string. Some AWS protocols quote
+    large longs to preserve precision, so a numeric field may legitimately arrive
+    as a JSON string. Anything else is a genuine kind mismatch -- raise the unit's
+    own exception rather than letting a hard "as TJSONNumber" cast leak an
+    EInvalidCast to the caller. }
+  if AJSON is TJSONNumber then
+    Result := TJSONNumber(AJSON).Value
+  else if AJSON is TJSONString then
+    Result := TJSONString(AJSON).Value
+  else
+    raise ENullableConversion.CreateFmt('Cannot decode a %s as numeric %s', [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
+end;
+
 class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue;
 var
   LText: string;
   LOrdinal: Integer;
   LFS: TFormatSettings;
   LI64, LLo, LHi: Int64;
+  LU64: UInt64;
+  LCur: Currency;
+  LDbl: Double;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot decode a value with no type information');
@@ -560,7 +579,9 @@ begin
           Range-check against the declared ordinal bounds first. OrdType is used
           rather than TTypeData.MaxValue because Cardinal's (otULong) max reads
           back as -1 through the signed MaxValue field. }
-        LI64 := (AJSON as TJSONNumber).AsInt64;
+        LText := NumericText(ATypeInfo, AJSON);
+        if not TryStrToInt64(LText, LI64) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid integer for %s', [LText, TypeNameOf(ATypeInfo)]);
         case GetTypeData(ATypeInfo)^.OrdType of
           otSByte: begin LLo := Low(ShortInt); LHi := High(ShortInt); end;
           otUByte: begin LLo := 0;             LHi := High(Byte); end;
@@ -577,10 +598,21 @@ begin
       end;
 
     tkInt64:
-      if IsUnsigned64(ATypeInfo) then
-        Result := TValue.From<UInt64>(StrToUInt64((AJSON as TJSONNumber).Value))
-      else
-        Result := TValue.From<Int64>((AJSON as TJSONNumber).AsInt64);
+      begin
+        LText := NumericText(ATypeInfo, AJSON);
+        if IsUnsigned64(ATypeInfo) then
+        begin
+          if not TryStrToUInt64(LText, LU64) then
+            raise ENullableConversion.CreateFmt('"%s" is not a valid UInt64', [LText]);
+          Result := TValue.From<UInt64>(LU64);
+        end
+        else
+        begin
+          if not TryStrToInt64(LText, LI64) then
+            raise ENullableConversion.CreateFmt('"%s" is not a valid Int64', [LText]);
+          Result := TValue.From<Int64>(LI64);
+        end;
+      end;
 
     tkFloat:
       if ATypeInfo = System.TypeInfo(TDateTime) then
@@ -605,11 +637,21 @@ begin
         Result := TValue.From<TTime>(StrToTime((AJSON as TJSONString).Value, LFS));
       end
       else if ATypeInfo = System.TypeInfo(Currency) then
+      begin
         { Parse the raw token text, not AsDouble, so the exact 4-decimal value
           survives (mirror of the CurrToStr encode above). }
-        Result := TValue.From<Currency>(StrToCurr((AJSON as TJSONNumber).Value, TFormatSettings.Invariant))
+        LText := NumericText(ATypeInfo, AJSON);
+        if not TryStrToCurr(LText, LCur, TFormatSettings.Invariant) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid Currency', [LText]);
+        Result := TValue.From<Currency>(LCur);
+      end
       else
-        Result := TValue.From<Double>((AJSON as TJSONNumber).AsDouble);
+      begin
+        LText := NumericText(ATypeInfo, AJSON);
+        if not TryStrToFloat(LText, LDbl, TFormatSettings.Invariant) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid number for %s', [LText, TypeNameOf(ATypeInfo)]);
+        Result := TValue.From<Double>(LDbl);
+      end;
 
     tkEnumeration:
       if IsBooleanType(ATypeInfo) then

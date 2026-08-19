@@ -226,6 +226,7 @@ Acceptance criteria:
 ---
 Title: TNullableRtti.JSONToValue: tolerate quoted-string numerics and raise a clean error on JSON-kind mismatch
 Issue: #7
+Status: closed
 Labels: enhancement
 Body:
 `JSONToValue` hard-casts the incoming node to the JSON kind it expects for each Delphi

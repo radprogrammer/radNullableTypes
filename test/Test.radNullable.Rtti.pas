@@ -41,6 +41,8 @@ type
     // Scalar JSON mapping -- every supported kind
     [Test] procedure JsonRoundTripInteger;
     [Test] procedure JsonDecodeRangeChecksInteger;   // #8
+    [Test] procedure JsonDecodeToleratesQuotedNumerics;  // #7
+    [Test] procedure JsonDecodeKindMismatchRaisesCleanly; // #7
     [Test] procedure JsonRoundTripUInt64AboveDoublePrecision;
     [Test] procedure JsonRoundTripDateTime;
     [Test] procedure JsonRoundTripDate;
@@ -333,6 +335,97 @@ begin
     Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Cardinal), LNum).AsOrdinal = 3000000000);
   finally
     LNum.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonDecodeToleratesQuotedNumerics;
+var
+  LStr: TJSONString;
+begin
+  // Quoted integer -> Integer.
+  LStr := TJSONString.Create('42');
+  try
+    Assert.AreEqual(42, TNullableRtti.JSONToValue(TypeInfo(Integer), LStr).AsInteger);
+  finally
+    LStr.Free;
+  end;
+
+  // Quoted large long -> Int64.
+  LStr := TJSONString.Create('9223372036854775807');
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Int64), LStr).AsInt64 = High(Int64));
+  finally
+    LStr.Free;
+  end;
+
+  // Quoted UInt64 above 2^63 (the real AWS "quoted large long" case).
+  LStr := TJSONString.Create('18446744073709551615');
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(UInt64), LStr).AsUInt64 = High(UInt64));
+  finally
+    LStr.Free;
+  end;
+
+  // Quoted Currency, exact.
+  LStr := TJSONString.Create('123456789012345.6789');
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Currency), LStr).AsCurrency =
+      StrToCurr('123456789012345.6789', TFormatSettings.Invariant));
+  finally
+    LStr.Free;
+  end;
+
+  // Quoted Double.
+  LStr := TJSONString.Create('1.5');
+  try
+    Assert.AreEqual(Extended(1.5), Extended(TNullableRtti.JSONToValue(TypeInfo(Double), LStr).AsExtended), 1E-9);
+  finally
+    LStr.Free;
+  end;
+
+  // A quoted out-of-range value still range-checks (composes with #8).
+  LStr := TJSONString.Create('40000');
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(SmallInt), LStr);
+      end,
+      ENullableConversion);
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonDecodeKindMismatchRaisesCleanly;
+var
+  LBool: TJSONBool;
+  LArr: TJSONArray;
+begin
+  // A JSON bool into a numeric field must raise the unit's own exception, not a
+  // raw EInvalidCast from an "as TJSONNumber" hard cast.
+  LBool := TJSONBool.Create(True);
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Integer), LBool);
+      end,
+      ENullableConversion, 'JSON bool into a numeric field must raise ENullableConversion');
+  finally
+    LBool.Free;
+  end;
+
+  LArr := TJSONArray.Create;
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Double), LArr);
+      end,
+      ENullableConversion);
+  finally
+    LArr.Free;
   end;
 end;
 
