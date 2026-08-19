@@ -1,7 +1,7 @@
-unit radCore.Nullable;
+﻿unit radNullable;
 
-{
-  radCore.Nullable
+(*
+  radNullable
   ----------------
   A focused, dependency-light nullable value type for Delphi.
 
@@ -21,12 +21,12 @@ unit radCore.Nullable;
 
   Serialization: {$RTTI EXPLICIT FIELDS} below exposes the private fields so that
   RTTI-driven serializers can reach them. Variant / TValue / JSON conversions
-  live in the companion unit radCore.Nullable.Rtti so that this unit stays free
+  live in the companion unit radNullable.Rtti so that this unit stays free
   of System.Rtti and System.JSON.
-}
+*)
 
 {$IF CompilerVersion < 34.0}
-  {$MESSAGE FATAL 'radCore.Nullable requires Delphi 10.4 Sydney or later (custom managed record operators).'}
+  {$MESSAGE FATAL 'radNullable requires Delphi 10.4 Sydney or later (custom managed record operators).'}
 {$IFEND}
 
 { Define NULLABLE_IMPLICIT_UNWRAP to restore the implicit TNullable<T> -> T
@@ -164,8 +164,7 @@ type
   ///     Dict := TDictionary&lt;TNullable&lt;string&gt;, Integer&gt;.Create(
   ///       TNullableComparer&lt;string&gt;.Create);
   /// </summary>
-  TNullableComparer<T> = class(TInterfacedObject,
-    IEqualityComparer<TNullable<T>>, IComparer<TNullable<T>>)
+  TNullableComparer<T> = class(TInterfacedObject, IEqualityComparer<TNullable<T>>, IComparer<TNullable<T>>)
   public
     function Equals(const ALeft, ARight: TNullable<T>): Boolean; reintroduce;
     function GetHashCode(const AValue: TNullable<T>): Integer; reintroduce;
@@ -241,8 +240,7 @@ end;
 function TNullable<T>.GetValue: T;
 begin
   if not FHasValue then
-    raise ENullableValueMissing.CreateFmt(
-      'TNullable<%s> has no value', [TypeName]);
+    raise ENullableValueMissing.CreateFmt('TNullable<%s> has no value', [TypeName]);
   Result := FValue;
 end;
 
@@ -313,6 +311,7 @@ begin
   Result := TEqualityComparer<T>.Default.GetHashCode(FValue);
 end;
 
+
 { Conversions }
 
 class operator TNullable<T>.Implicit(const AValue: T): TNullable<T>;
@@ -320,6 +319,7 @@ begin
   Result.FValue := AValue;
   Result.FHasValue := True;
 end;
+
 
 class operator TNullable<T>.Implicit(const ANull: TNullValue): TNullable<T>;
 begin
@@ -331,12 +331,14 @@ begin
   Result := AValue.GetValue; // raises when null
 end;
 
+
 {$IFDEF NULLABLE_IMPLICIT_UNWRAP}
 class operator TNullable<T>.Implicit(const AValue: TNullable<T>): T;
 begin
   Result := AValue.GetValue; // raises when null
 end;
 {$ENDIF}
+
 
 { Equality }
 
@@ -345,50 +347,60 @@ begin
   Result := ALeft.Equals(ARight);
 end;
 
+
 class operator TNullable<T>.NotEqual(const ALeft, ARight: TNullable<T>): Boolean;
 begin
   Result := not ALeft.Equals(ARight);
 end;
+
 
 class operator TNullable<T>.Equal(const ALeft: TNullable<T>; const ARight: T): Boolean;
 begin
   Result := ALeft.Equals(ARight);
 end;
 
+
 class operator TNullable<T>.NotEqual(const ALeft: TNullable<T>; const ARight: T): Boolean;
 begin
   Result := not ALeft.Equals(ARight);
 end;
+
 
 class operator TNullable<T>.Equal(const ALeft: T; const ARight: TNullable<T>): Boolean;
 begin
   Result := ARight.Equals(ALeft);
 end;
 
+
 class operator TNullable<T>.NotEqual(const ALeft: T; const ARight: TNullable<T>): Boolean;
 begin
   Result := not ARight.Equals(ALeft);
 end;
+
 
 class operator TNullable<T>.Equal(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
 begin
   Result := not ALeft.FHasValue;
 end;
 
+
 class operator TNullable<T>.NotEqual(const ALeft: TNullable<T>; const ARight: TNullValue): Boolean;
 begin
   Result := ALeft.FHasValue;
 end;
+
 
 class operator TNullable<T>.Equal(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
 begin
   Result := not ARight.FHasValue;
 end;
 
+
 class operator TNullable<T>.NotEqual(const ALeft: TNullValue; const ARight: TNullable<T>): Boolean;
 begin
   Result := ARight.FHasValue;
 end;
+
 
 { Ordering — total, null lowest. Not SQL three-valued logic. }
 
@@ -397,20 +409,24 @@ begin
   Result := ALeft.CompareTo(ARight) < 0;
 end;
 
+
 class operator TNullable<T>.LessThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
 begin
   Result := ALeft.CompareTo(ARight) <= 0;
 end;
+
 
 class operator TNullable<T>.GreaterThan(const ALeft, ARight: TNullable<T>): Boolean;
 begin
   Result := ALeft.CompareTo(ARight) > 0;
 end;
 
+
 class operator TNullable<T>.GreaterThanOrEqual(const ALeft, ARight: TNullable<T>): Boolean;
 begin
   Result := ALeft.CompareTo(ARight) >= 0;
 end;
+
 
 { TNullableComparer<T> }
 
@@ -419,10 +435,12 @@ begin
   Result := ALeft.Equals(ARight);
 end;
 
+
 function TNullableComparer<T>.GetHashCode(const AValue: TNullable<T>): Integer;
 begin
   Result := AValue.GetHashCode;
 end;
+
 
 function TNullableComparer<T>.Compare(const ALeft, ARight: TNullable<T>): Integer;
 begin
