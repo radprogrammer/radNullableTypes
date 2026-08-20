@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.20.0
+- Add a console demo (`projects/NullableDemo`) showing `TNullable<T>` basics and, as the headline, `TTriState<T>` emitting a JSON Merge Patch body (omit / null / value). Builds on the Delphi 10.4 floor through Delphi 13.
+[#14](https://github.com/radprogrammer/radNullableTypes/issues/14)
+
 ## v0.1.17.0
 - **Breaking (off-by-default option removed):** delete the `NULLABLE_IMPLICIT_UNWRAP` conditional-compilation option and the implicit `TNullable<T>` -> `T` operator it enabled. Unwrapping to a bare `T` is now always an explicit `T(N)` cast, keeping the type's compile-time null safety. Any code that had defined the symbol must switch to explicit casts.
 [#12](https://github.com/radprogrammer/radNullableTypes/issues/12)

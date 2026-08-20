@@ -399,3 +399,107 @@ Acceptance criteria:
       assignment `var I: Integer := N;` no longer compiles.
 - [ ] Full suite still builds and passes with the `CI` define.
 ---
+Title: Deferred: lower the Delphi floor below 10.4 via Bauer's interface-flag technique
+Issue: #13
+Labels: enhancement, deferred, research
+Body:
+DEFERRED -- knowledge store, NO current plan to implement. Kept open and findable per the
+deferred-work rule. Revisit only if a real consumer needs Delphi older than 10.4 Sydney;
+the main consumer (radJSON) targets modern Delphi, so there is no demand today.
+
+Goal: let `TNullable<T>` (and `TTriState<T>`) work on Delphi versions older than 10.4
+(down to ~Delphi 2009, where generics + record class operators exist but the managed-record
+`Initialize` operator does not).
+
+The technique (Allen Bauer, then Delphi chief scientist):
+The 10.4 floor exists because a freshly declared `TNullable<T>` LOCAL has a stack-garbage
+`FHasValue: Boolean` (invariant I-1). Bauer's hack: the compiler always zero-initializes
+interface / string / variant / dynamic-array fields to nil on method entry (for exception
+safety), even for locals. So make the has-value flag an `IInterface` instead of a `Boolean`:
+- `FHasValue: IInterface` -- guaranteed nil on a fresh local
+- `HasValue := FHasValue <> nil`
+- assigning a value sets `FHasValue` non-nil
+Refinement (avoids heap alloc + refcount): assign a fake singleton interface -- a global
+const pointing at a vtable of no-op QueryInterface / AddRef / Release,
+`IInterface(@FlagInterfaceInstance)`; never heap-allocated (cannot leak), no interlocked
+refcount traffic. Same trick the RTL's Generics.Defaults uses.
+
+Links:
+- Reproduced: https://blogs.embarcadero.com/a-nullable-post/
+- Original (has decent comments): https://blog.therealoracleatdelphi.com/2008/09/a-post_18.html
+
+Scope / cascade for THIS library (why it is non-trivial):
+- RTTI bridge: I-2 / I-12 recognize a nullable by an `FHasValue` field of type exactly
+  `Boolean` and read it as a Boolean. Switching to `IInterface` breaks recognition and every
+  `InstanceHasValue` / `Set*` path -- presence becomes "interface field <> nil". Significant
+  runtime-layer rework.
+- `TTriState<T>`: `FIsSet: Boolean` needs the same interface treatment to read Unset on a
+  fresh local; the composition and the bridge's tri-state path change too.
+- Invariants affected: I-1 (floor), I-6 (Initialize touches only FHasValue), I-2 / I-12
+  (Boolean-shape assumption).
+- Per-copy overhead: today a `TNullable` copy is bitwise (a Boolean). A managed interface
+  field makes every copy / pass-by-value emit AddRef / Release calls (no-ops, but calls) on
+  a hot value type.
+- tkMRecord: the `[tkRecord, tkMRecord]` recognition gate (#5) is robust either way -- no
+  change needed there.
+
+Adapt the mechanism, not the blog's type: the blog's Nullable ships the implicit
+`Nullable<T> -> T` unwrap we removed in #12, and lacks our total-order / mixed-comparison
+completeness (I-4 / I-5). Take only the interface-flag mechanism.
+
+Recommended approach IF pursued: a UNIFORM interface-based flag on all supported versions
+(drop the Boolean + `Initialize` entirely, one code path), accepting the bridge rework and
+the small copy cost. Avoid dual `{$IF CompilerVersion}` layouts -- they double the field
+shapes, the invariants, and the test matrix (would need a Delphi 2009-era toolchain in CI).
+
+Acceptance criteria (when/if implemented):
+- [ ] A freshly declared `TNullable<T>` / `TTriState<T>` local reads as null / Unset on the
+      oldest targeted version, verified on that toolchain.
+- [ ] The RTTI bridge recognizes and round-trips the interface-flag layout; behaviour on
+      10.4+ is preserved.
+- [ ] Invariant doc revised BEFORE code (I-1 floor lowered; I-2 / I-6 / I-12 restated for
+      the interface flag), per the standing rule.
+- [ ] Cross-version test coverage down to the new floor.
+---
+Title: Add a NullableDemo console showpiece under projects/NullableDemo
+Issue: #14
+Status: closed
+Labels: enhancement, demo
+Body:
+A single, focused console demo that makes the library's payoff tangible -- especially the
+tri-state omit / null / value wire behaviour, which reads far better as printed JSON than
+as prose. Lives at `projects/NullableDemo/NullableDemo.dpr` (a `.dpr`; the IDE can generate
+a `.dproj` locally). One file, a short tour, not a second test suite.
+
+Uses `radNullable` and `radNullable.Rtti`.
+
+Part 1 -- TNullable basics (a few lines): a fresh nullable reads as null; implicit lift from
+a value; `ValueOrDefault`; a mixed comparison; explicit `T(N)` unwrap.
+
+Part 2 -- the headline: a JSON Merge Patch scenario built from `TTriState<string>` fields,
+printing the emitted object so omit vs null vs value is visible on the wire:
+
+    // PATCH a user: set email, clear phone, leave name untouched
+    Name  : TTriState<string> = Unset     -> (property omitted)
+    Email : TTriState<string> = 'a@b.c'   -> "email":"a@b.c"
+    Phone : TTriState<string> = NullValue -> "phone":null
+
+    emitted JSON:  {"email":"a@b.c","phone":null}
+
+The demo assembles the TJSONObject itself -- testing `Presence` / `HasValue` (or
+`TriStateToJSON`'s omit signal) to decide whether each property is written -- so it doubles
+as living documentation of the intended consumer pattern (the extract-and-encode contract
+in the radNullable.Rtti header). Keep it small and readable; console output is the point.
+
+Wiring:
+- Console app; builds headless via `Invoke-DelphiBuild` the same way the tests do.
+- Add it to the Delphi 10.4 floor check so it cannot rot (it must compile on the floor).
+- No `.dproj` needs to be committed; the `.dpr` is the artifact (the build compiles the
+  `.dpr` directly).
+
+Acceptance criteria:
+- [ ] `projects/NullableDemo/NullableDemo.dpr` exists, compiles, and runs to completion.
+- [ ] Output shows the three tri-state outcomes (omitted / null / value) as actual JSON,
+      plus the TNullable basics.
+- [ ] Builds clean on the current Delphi and on the 10.4 floor.
+---

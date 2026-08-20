@@ -1,0 +1,104 @@
+program NullableDemo;
+
+{$APPTYPE CONSOLE}
+
+{
+  radNullableTypes -- a short console tour.
+
+    Part 1  TNullable<T> basics (two-state: null / value).
+    Part 2  TTriState<T> as a JSON Merge Patch payload -- the headline, showing
+            omit / null / value on the wire.
+
+  This is a plain .dpr (the IDE can generate a .dproj locally). It uses only
+  radNullable, radNullable.Rtti and System.JSON, so it compiles on the Delphi
+  10.4 floor.
+}
+
+uses
+  System.SysUtils,
+  System.TypInfo,
+  System.JSON,
+  radNullable in '..\..\source\radNullable.pas',
+  radNullable.Rtti in '..\..\source\radNullable.Rtti.pas';
+
+procedure ShowNullableBasics;
+var
+  Age: TNullable<Integer>;
+begin
+  Writeln('== TNullable<Integer> basics ==');
+  Writeln('  fresh local IsNull      : ', BoolToStr(Age.IsNull, True));   // True
+
+  Age := 42;                                                              // implicit lift
+  Writeln('  after := 42 -> HasValue : ', BoolToStr(Age.HasValue, True), ', Value = ', Age.Value);
+
+  Age := NullValue;                                                       // the null sentinel
+  Writeln('  after := NullValue      : ValueOrDefault(-1) = ', Age.ValueOrDefault(-1));  // -1
+
+  Age := 7;
+  Writeln('  mixed compare (7 = Age) : ', BoolToStr(7 = Age, True));      // True
+  Writeln('  explicit Integer(Age)   : ', Integer(Age));                  // 7  (explicit unwrap)
+  Writeln;
+end;
+
+function DescribeState(const AField: TTriState<string>): string;
+begin
+  if AField.IsUnset then
+    Result := 'Unset  -> (property omitted)'
+  else if AField.IsNull then
+    Result := 'Null   -> "field": null'
+  else
+    Result := 'Value  -> "field": "' + AField.Value + '"';
+end;
+
+procedure AddTriState(AObj: TJSONObject; const AName: string; ATypeInfo: PTypeInfo; AInstance: Pointer);
+var
+  LJson: TJSONValue;
+begin
+  { The serializer-less path: TriStateToJSON returns False for Unset (so we omit
+    the property) and otherwise hands back the value to emit -- TJSONNull for Null,
+    the encoded value for Value. AddPair takes ownership of LJson. }
+  if TNullableRtti.TriStateToJSON(ATypeInfo, AInstance, LJson) then
+    AObj.AddPair(AName, LJson);
+end;
+
+procedure ShowMergePatch;
+var
+  Name, Email, Phone: TTriState<string>;
+  Patch: TJSONObject;
+begin
+  Writeln('== TTriState<string> as a JSON Merge Patch ==');
+
+  // Name: leave untouched -> stays Unset (the default).
+  Email := 'a@b.c';   // set a new value
+  Phone := NullValue; // explicitly clear
+
+  Writeln('  Name  : ', DescribeState(Name));
+  Writeln('  Email : ', DescribeState(Email));
+  Writeln('  Phone : ', DescribeState(Phone));
+
+  Patch := TJSONObject.Create;
+  try
+    AddTriState(Patch, 'name',  TypeInfo(TTriState<string>), @Name);
+    AddTriState(Patch, 'email', TypeInfo(TTriState<string>), @Email);
+    AddTriState(Patch, 'phone', TypeInfo(TTriState<string>), @Phone);
+    Writeln;
+    Writeln('  emitted PATCH body: ', Patch.ToJSON);
+  finally
+    Patch.Free;
+  end;
+  Writeln;
+end;
+
+begin
+  try
+    Writeln('radNullableTypes demo');
+    Writeln('---------------------');
+    Writeln;
+    ShowNullableBasics;
+    ShowMergePatch;
+    Writeln('Done.');
+  except
+    on E: Exception do
+      Writeln(E.ClassName, ': ', E.Message);
+  end;
+end.
