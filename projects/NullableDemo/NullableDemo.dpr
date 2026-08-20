@@ -8,10 +8,6 @@ program NullableDemo;
     Part 1  TNullable<T> basics (two-state: null / value).
     Part 2  TTriState<T> as a JSON Merge Patch payload -- the headline, showing
             omit / null / value on the wire.
-
-  This is a plain .dpr (the IDE can generate a .dproj locally). It uses only
-  radNullable, radNullable.Rtti and System.JSON, so it compiles on the Delphi
-  10.4 floor.
 }
 
 uses
@@ -97,6 +93,7 @@ begin
     ShowNullableBasics;
     ShowMergePatch;
     Writeln('Done.');
+    readln;
   except
     on E: Exception do
       Writeln(E.ClassName, ': ', E.Message);

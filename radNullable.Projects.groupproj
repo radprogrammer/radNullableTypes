@@ -3,6 +3,9 @@
         <ProjectGuid>{CB60379D-D277-4248-A384-50288CBCA772}</ProjectGuid>
     </PropertyGroup>
     <ItemGroup>
+        <Projects Include="projects\NullableDemo\NullableDemo.dproj">
+            <Dependencies/>
+        </Projects>
         <Projects Include="test\radNullable.Tests.dproj">
             <Dependencies/>
         </Projects>
@@ -14,6 +17,15 @@
             <Default.Personality/>
         </BorlandProject>
     </ProjectExtensions>
+    <Target Name="NullableDemo">
+        <MSBuild Projects="projects\NullableDemo\NullableDemo.dproj"/>
+    </Target>
+    <Target Name="NullableDemo:Clean">
+        <MSBuild Projects="projects\NullableDemo\NullableDemo.dproj" Targets="Clean"/>
+    </Target>
+    <Target Name="NullableDemo:Make">
+        <MSBuild Projects="projects\NullableDemo\NullableDemo.dproj" Targets="Make"/>
+    </Target>
     <Target Name="radNullable_Tests">
         <MSBuild Projects="test\radNullable.Tests.dproj"/>
     </Target>
@@ -24,13 +36,13 @@
         <MSBuild Projects="test\radNullable.Tests.dproj" Targets="Make"/>
     </Target>
     <Target Name="Build">
-        <CallTarget Targets="radNullable_Tests"/>
+        <CallTarget Targets="NullableDemo;radNullable_Tests"/>
     </Target>
     <Target Name="Clean">
-        <CallTarget Targets="radNullable_Tests:Clean"/>
+        <CallTarget Targets="NullableDemo:Clean;radNullable_Tests:Clean"/>
     </Target>
     <Target Name="Make">
-        <CallTarget Targets="radNullable_Tests:Make"/>
+        <CallTarget Targets="NullableDemo:Make;radNullable_Tests:Make"/>
     </Target>
     <Import Project="$(BDS)\Bin\CodeGear.Group.Targets" Condition="Exists('$(BDS)\Bin\CodeGear.Group.Targets')"/>
 </Project>
