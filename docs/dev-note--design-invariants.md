@@ -16,11 +16,11 @@ Each invariant states:
 - why it exists
 - what breaks if it is violated
 
-The two units are deliberately layered so that merely declaring a nullable field
-does not pull heavy RTLs into the declaring unit:
+The two core units are deliberately layered so that merely declaring a nullable
+field does not pull heavy RTLs into the declaring unit:
 
-- `radNullable.pas` -- the core `TNullable<T>` record, depending only on
-  `System.SysUtils`, `System.TypInfo`, `System.Generics.Defaults`.
+- `radNullable.pas` -- the core `TNullable<T>` and `TTriState<T>` records, depending
+  only on `System.SysUtils`, `System.TypInfo`, `System.Generics.Defaults`.
 - `radNullable.Rtti.pas` -- all `Variant` / `TValue` / JSON conversions, isolated
   behind `TNullableRtti` so the core stays free of `System.Rtti`, `System.Variants`,
   and `System.JSON`.
