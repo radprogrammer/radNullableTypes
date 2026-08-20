@@ -236,6 +236,15 @@ Note on absent-vs-null: two-state `ToJSON` emits `TJSONNull` for a null nullable
 `HasValue` itself. Only `TTriState` carries the third state that lets the
 serializer choose omit vs null per instance.
 
+Using this from your own serializer: if you already have a JSON encoder with its
+own attributes (custom enum wire names, numeric/date policies, ...), consume only
+the presence/extraction helpers -- `IsNullable` / `IsTriState`, `Presence` /
+`InstanceHasValue`, `GetValueType` / `GetTriStateValueType`, and
+`TryGetInstanceValue` / `TryGetTriStateValue` -- and encode the inner value
+yourself so your own attribute handling applies. The `ToJSON` / `TriStateToJSON`
+convenience encoders bake in this unit's own scalar encoding and are meant as a
+fallback for callers that have no serializer of their own.
+
 ## Design invariants
 
 The rules that must hold across the whole library -- the 10.4 floor, .NET (not

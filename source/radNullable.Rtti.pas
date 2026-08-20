@@ -33,6 +33,20 @@
   OWNERSHIP: every function returning TJSONValue returns a newly allocated
   instance owned by the caller. Functions accepting TJSONValue do not take
   ownership.
+
+  USING THIS FROM A FULL SERIALIZER: a serializer that has its own value encoder
+  (and its own attributes -- custom enum wire names, numeric/date policies, etc.)
+  should consume only the PRESENCE + EXTRACTION helpers and encode the inner value
+  itself: IsNullable / IsTriState to recognise the field, Presence / InstanceHasValue
+  for the state, GetValueType / GetTriStateValueType for the inner T (read enum-name
+  attributes off that type), and TryGetInstanceValue / TryGetTriStateValue to pull the
+  inner TValue -- then write it with its own encoder. It should NOT route the whole
+  field through ToJSON / ToVariant / TriStateToJSON: those bake in THIS unit's scalar
+  encoding (GetEnumName for enums, ISO 8601 for dates), which silently bypasses the
+  serializer's own attribute handling. The ToJSON / TriStateToJSON convenience encoders
+  are a self-contained fallback for callers that have no serializer of their own. This
+  is why enum wire-name mapping deliberately does not live here (issue #10): it belongs
+  in the serializer, e.g. radJSON's [JsonEnumNames].
 *)
 
 interface

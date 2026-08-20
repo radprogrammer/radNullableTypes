@@ -313,6 +313,7 @@ Acceptance criteria:
 ---
 Title: Future: attribute-driven enum wire-name mapping for the RTTI bridge
 Issue: #10
+Status: closed
 Labels: enhancement
 Body:
 DECISION (recorded): `ValueToJSON` / `JSONToValue` keep encoding non-Boolean enums via
