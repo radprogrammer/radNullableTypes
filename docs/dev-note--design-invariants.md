@@ -184,6 +184,14 @@ What breaks if violated:
 Two logically equal nullables hash or compare as unequal (or vice versa), producing
 missed dictionary lookups and mis-sorted collections for any managed `T`.
 
+Convenience (does not change the rule): ready-made cached accessors satisfy this
+invariant without a per-call-site `Create` -- `TNullableComparer<T>.DefaultEquality`
+and `DefaultOrdering` return shared singletons, and the named scalar set
+(`NullableStringComparer` ... `NullableGuidComparer`) forwards to `DefaultEquality`.
+They are thin accessors over `TNullableComparer<T>`; all equality/ordering logic still
+lives in the record members (I-5) and the comparer, so no new comparison semantics are
+introduced.
+
 ---
 
 ## I-9: The JSON layer cannot express "absent" vs "null"

@@ -32,6 +32,7 @@ uses
   DUnitX.TestFramework,
   Test.radNullable.Smoke in 'Test.radNullable.Smoke.pas',
   Test.radNullable.Core in 'Test.radNullable.Core.pas',
+  Test.radNullable.Comparers in 'Test.radNullable.Comparers.pas',
   Test.radNullable.Rtti in 'Test.radNullable.Rtti.pas',
   Test.radNullable.TriState in 'Test.radNullable.TriState.pas',
   Test.radNullable.TriStateRtti in 'Test.radNullable.TriStateRtti.pas',

@@ -503,3 +503,74 @@ Acceptance criteria:
       plus the TNullable basics.
 - [ ] Builds clean on the current Delphi and on the 10.4 floor.
 ---
+Title: Add a ready-made equality/ordering comparer set for scalar nullables
+Issue: #15
+Status: closed
+Labels: enhancement
+Body:
+The core already ships the comparer engine: `TNullableComparer<T>` in `radNullable.pas`
+implements both `IEqualityComparer<TNullable<T>>` and `IComparer<TNullable<T>>`,
+delegating to the record's own `Equals` / `GetHashCode` / `CompareTo` (invariant I-8).
+What is missing is ergonomics -- today every call site must construct a fresh instance
+(`TNullableComparer<string>.Create`) to satisfy I-8 when using a nullable as a dictionary
+key or sort key. This ticket adds ready-made, cached comparers so callers get the
+`.NET EqualityComparer<T?>.Default` experience plus a discoverable named set that mirrors
+the existing `TNullableString` / `TNullableInteger` / ... alias block.
+
+Context / why:
+
+Requested by a consuming developer on first read of the library ("add a set of equality
+comparers for scalar nullables"). The raw capability exists; this is a convenience layer
+over it, not new comparison semantics. All comparison logic stays in the record members
+(I-5) and in `TNullableComparer<T>` (I-8) -- do NOT duplicate or reimplement equality or
+ordering here; the accessors only hand out cached instances of the existing class.
+
+Scope:
+
+1. Generic primitive (parity with `TEqualityComparer<T>.Default`). Add two cached
+   class-function accessors to `TNullableComparer<T>` returning shared singletons:
+   - `class function DefaultEquality: IEqualityComparer<TNullable<T>>; static;`
+   - `class function DefaultOrdering: IComparer<TNullable<T>>; static;`
+   A single stateless instance per closed `T` backs both (the class already implements
+   both interfaces); cache it in a `class var` and hand out the two interface views.
+   Covers scalar `T` AND any other `T`, so it is the real primitive.
+
+2. Named scalar convenience set (equality-typed -- the dictionary-key case). One accessor
+   per existing `TNullable*` alias, each returning `<...>.DefaultEquality`:
+   `NullableStringComparer`, `NullableBooleanComparer`, `NullableIntegerComparer`,
+   `NullableInt64Comparer`, `NullableSingleComparer`, `NullableDoubleComparer`,
+   `NullableCurrencyComparer`, `NullableDateComparer`, `NullableTimeComparer`,
+   `NullableDateTimeComparer`, `NullableGuidComparer` -- mirroring the alias block exactly.
+
+Design decisions (recorded so they are not silently deferred):
+- The NAMED set is equality-only. The rarer sorted-collection / TList.Sort need stays
+  reachable through the generic `DefaultOrdering`, so the named surface is not doubled
+  with `...OrderComparer` variants. Revisit only if a consumer demonstrates the need for
+  named ordering comparers (file a follow-up ticket then, do not add speculatively).
+- Lives in the core `radNullable.pas`, NOT a new unit: the comparer class is already
+  there and this needs only `System.Generics.Defaults`, which core already uses -- so the
+  dependency-light core layering (architecture note / I-2 unit split) is preserved. If a
+  thread-safe lazy-init guard requires `System.SyncObjs`, that is an RTL unit and
+  acceptable, but prefer a benign-race init (the comparer is stateless) or an atomic
+  publish over pulling in a heavy dependency.
+
+Implementation notes:
+- Lazy singleton per closed `T`: initialize on first access, publish atomically or under
+  a guard so concurrent first-use cannot tear the interface assignment. A benign race that
+  briefly constructs two stateless instances and discards one is acceptable; a torn
+  refcounted read is not.
+- Keep the accessors trivial: named ones just forward to the generic `DefaultEquality`.
+
+Acceptance criteria:
+- [ ] `TNullableComparer<T>.DefaultEquality` / `.DefaultOrdering` return cached singletons
+      (repeated calls for the same `T` return the same instance).
+- [ ] Named scalar accessors exist for every `TNullable*` alias and return the shared
+      equality comparer for their type.
+- [ ] A `TDictionary<TNullableString, ...>` built with `NullableStringComparer` collides
+      equal keys correctly (managed-`T` case proves the byte-wise fallback is bypassed --
+      I-8), and a `TList<TNullableInteger>` sorted with `DefaultOrdering` orders null below
+      every value (I-5).
+- [ ] No new comparison semantics: accessors delegate to `TNullableComparer<T>` only.
+- [ ] Core stays dependency-light (no `System.Rtti` / `System.Variants` / `System.JSON`).
+- [ ] Compiles on the Delphi 10.4 floor; DUnitX coverage added and test count reported.
+---

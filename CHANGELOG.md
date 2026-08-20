@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.23.0
+- Add ready-made comparers for nullables: cached singleton accessors `TNullableComparer<T>.DefaultEquality` / `DefaultOrdering` (the .NET `EqualityComparer<T?>.Default` parity), plus a named equality-comparer set mirroring the scalar aliases (`NullableStringComparer` ... `NullableGuidComparer`). Pass one straight to a `TDictionary` / sorted collection instead of writing `TNullableComparer<T>.Create` at the call site. Delegates to the existing comparer (invariant I-8); no new semantics. Verified on the Delphi 10.4 floor.
+[#15](https://github.com/radprogrammer/radNullableTypes/issues/15)
+
 ## v0.1.20.0
 - Add a console demo (`projects/NullableDemo`) showing `TNullable<T>` basics and, as the headline, `TTriState<T>` emitting a JSON Merge Patch body (omit / null / value). Builds on the Delphi 10.4 floor through Delphi 13.
 [#14](https://github.com/radprogrammer/radNullableTypes/issues/14)

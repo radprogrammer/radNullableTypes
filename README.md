@@ -99,7 +99,9 @@ end;
 
 Using a nullable as a dictionary key requires the supplied comparer -- the stock
 record comparer falls back to a byte-wise compare, which is wrong for any `T` with
-managed fields (e.g. `string`):
+managed fields (e.g. `string`). Instead of constructing one at the call site, reach
+for a **ready-made, cached comparer** (the .NET `EqualityComparer<T?>.Default`
+parity):
 
 ```pascal
 uses
@@ -107,12 +109,31 @@ uses
 
 var
   Dict: TDictionary<TNullable<string>, Integer>;
+  Sorted: TList<TNullable<Integer>>;
 begin
+  // Cached singletons on the generic -- repeated calls return the same instance:
   Dict := TDictionary<TNullable<string>, Integer>.Create(
-    TNullableComparer<string>.Create);
+    TNullableComparer<string>.DefaultEquality);
+
+  // Ordering (null sorts below every value) for sorted collections:
+  Sorted := TList<TNullable<Integer>>.Create(
+    TNullableComparer<Integer>.DefaultOrdering);
   // ...
 end;
 ```
+
+For the scalar types there are named equality-comparer accessors mirroring the alias
+set -- `NullableStringComparer`, `NullableBooleanComparer`, `NullableIntegerComparer`,
+`NullableInt64Comparer`, `NullableSingleComparer`, `NullableDoubleComparer`,
+`NullableCurrencyComparer`, `NullableDateComparer`, `NullableTimeComparer`,
+`NullableDateTimeComparer`, `NullableGuidComparer` -- each returning the shared
+`DefaultEquality` for its type:
+
+```pascal
+Dict := TDictionary<TNullableString, Integer>.Create(NullableStringComparer);
+```
+
+(`TNullableComparer<T>.Create` still works if you want a fresh, independent instance.)
 
 ### Named aliases
 

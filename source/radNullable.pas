@@ -233,10 +233,34 @@ type
   ///       TNullableComparer&lt;string&gt;.Create);
   /// </summary>
   TNullableComparer<T> = class(TInterfacedObject, IEqualityComparer<TNullable<T>>, IComparer<TNullable<T>>)
+  private
+    { Cached, process-lifetime singleton. The comparer is stateless, so one shared
+      instance serves every call and exposes both interface views by a direct (compile-
+      time, GUID-free) cast -- IEqualityComparer<T> / IComparer<T> carry no IID, so a
+      runtime QueryInterface is not available. FInstancePtr is the published raw pointer
+      (atomic read/write); FKeepAlive holds the one reference that keeps the object alive
+      and is released automatically at unit finalization, so nothing leaks at shutdown. }
+    class var FInstancePtr: Pointer;
+    class var FKeepAlive: IInterface;
+    class function DefaultInstance: TNullableComparer<T>; static;
   public
     function Equals(const ALeft, ARight: TNullable<T>): Boolean; reintroduce;
     function GetHashCode(const AValue: TNullable<T>): Integer; reintroduce;
     function Compare(const ALeft, ARight: TNullable<T>): Integer;
+
+    /// <summary>
+    ///   Shared cached equality comparer for TNullable&lt;T&gt; -- the .NET
+    ///   EqualityComparer&lt;T?&gt;.Default parity. Repeated calls for the same T
+    ///   return the same instance. Use as a TDictionary / hash-set comparer.
+    /// </summary>
+    class function DefaultEquality: IEqualityComparer<TNullable<T>>; static;
+
+    /// <summary>
+    ///   Shared cached ordering comparer for TNullable&lt;T&gt; (null sorts below every
+    ///   value; see CompareTo). Repeated calls for the same T return the same instance.
+    ///   Use with sorted collections / TList&lt;TNullable&lt;T&gt;&gt;.Sort.
+    /// </summary>
+    class function DefaultOrdering: IComparer<TNullable<T>>; static;
   end;
 
   { Named aliases. Worth declaring even though they are only shorthand: a named
@@ -267,6 +291,25 @@ type
   TTriStateTime     = TTriState<TTime>;
   TTriStateDateTime = TTriState<TDateTime>;
   TTriStateGuid     = TTriState<TGUID>;
+
+{ Named equality-comparer accessors, mirroring the scalar alias set. Each returns the
+  shared, cached IEqualityComparer for its TNullable<...> -- pass one straight to a
+  TDictionary / hash-set that keys on a nullable (invariant I-8) instead of writing
+  TNullableComparer<...>.Create at the call site:
+    Dict := TDictionary<TNullableString, Integer>.Create(NullableStringComparer);
+  Ordering comparers (for sorted collections) are reached generically via
+  TNullableComparer<T>.DefaultOrdering. }
+function NullableStringComparer: IEqualityComparer<TNullableString>;
+function NullableBooleanComparer: IEqualityComparer<TNullableBoolean>;
+function NullableIntegerComparer: IEqualityComparer<TNullableInteger>;
+function NullableInt64Comparer: IEqualityComparer<TNullableInt64>;
+function NullableSingleComparer: IEqualityComparer<TNullableSingle>;
+function NullableDoubleComparer: IEqualityComparer<TNullableDouble>;
+function NullableCurrencyComparer: IEqualityComparer<TNullableCurrency>;
+function NullableDateComparer: IEqualityComparer<TNullableDate>;
+function NullableTimeComparer: IEqualityComparer<TNullableTime>;
+function NullableDateTimeComparer: IEqualityComparer<TNullableDateTime>;
+function NullableGuidComparer: IEqualityComparer<TNullableGuid>;
 
 var
   { Deliberately the only global. TNullValue is stateless, so unlike a typed
@@ -519,6 +562,107 @@ end;
 function TNullableComparer<T>.Compare(const ALeft, ARight: TNullable<T>): Integer;
 begin
   Result := ALeft.CompareTo(ARight);
+end;
+
+
+class function TNullableComparer<T>.DefaultInstance: TNullableComparer<T>;
+var
+  LNew: TNullableComparer<T>;
+  LKeep: IInterface;
+begin
+  { Lazy, thread-safe singleton without a lock: build a candidate, then publish its
+    pointer with an atomic compare-exchange. Exactly one thread wins the first publish
+    and retains the keep-alive reference; a racing loser's candidate is freed when its
+    local interface leaves scope. Reads of the published pointer are atomic, so a caller
+    never sees a torn refcounted value. }
+  if FInstancePtr = nil then
+  begin
+    LNew := TNullableComparer<T>.Create;
+    LKeep := LNew; // AddRef -- keeps the candidate alive across the publish attempt
+    if AtomicCmpExchange(FInstancePtr, Pointer(LNew), nil) = nil then
+      FKeepAlive := LKeep; // won: retain for process life (released at unit finalization)
+  end;
+  Result := TNullableComparer<T>(FInstancePtr);
+end;
+
+
+class function TNullableComparer<T>.DefaultEquality: IEqualityComparer<TNullable<T>>;
+begin
+  Result := DefaultInstance; // implicit, GUID-free cast to the equality view
+end;
+
+
+class function TNullableComparer<T>.DefaultOrdering: IComparer<TNullable<T>>;
+begin
+  Result := DefaultInstance; // implicit, GUID-free cast to the ordering view
+end;
+
+
+{ Named scalar equality-comparer accessors }
+
+function NullableStringComparer: IEqualityComparer<TNullableString>;
+begin
+  Result := TNullableComparer<string>.DefaultEquality;
+end;
+
+
+function NullableBooleanComparer: IEqualityComparer<TNullableBoolean>;
+begin
+  Result := TNullableComparer<Boolean>.DefaultEquality;
+end;
+
+
+function NullableIntegerComparer: IEqualityComparer<TNullableInteger>;
+begin
+  Result := TNullableComparer<Integer>.DefaultEquality;
+end;
+
+
+function NullableInt64Comparer: IEqualityComparer<TNullableInt64>;
+begin
+  Result := TNullableComparer<Int64>.DefaultEquality;
+end;
+
+
+function NullableSingleComparer: IEqualityComparer<TNullableSingle>;
+begin
+  Result := TNullableComparer<Single>.DefaultEquality;
+end;
+
+
+function NullableDoubleComparer: IEqualityComparer<TNullableDouble>;
+begin
+  Result := TNullableComparer<Double>.DefaultEquality;
+end;
+
+
+function NullableCurrencyComparer: IEqualityComparer<TNullableCurrency>;
+begin
+  Result := TNullableComparer<Currency>.DefaultEquality;
+end;
+
+
+function NullableDateComparer: IEqualityComparer<TNullableDate>;
+begin
+  Result := TNullableComparer<TDate>.DefaultEquality;
+end;
+
+
+function NullableTimeComparer: IEqualityComparer<TNullableTime>;
+begin
+  Result := TNullableComparer<TTime>.DefaultEquality;
+end;
+
+
+function NullableDateTimeComparer: IEqualityComparer<TNullableDateTime>;
+begin
+  Result := TNullableComparer<TDateTime>.DefaultEquality;
+end;
+
+
+function NullableGuidComparer: IEqualityComparer<TNullableGuid>;
+begin
+  Result := TNullableComparer<TGUID>.DefaultEquality;
 end;
 
 
