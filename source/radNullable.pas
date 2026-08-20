@@ -10,8 +10,7 @@
     * Value raises when null. Use ValueOrDefault / TryGetValue for lenient access.
     * Implicit conversion INTO TNullable<T>, Explicit conversion OUT of it.
       This avoids operator-resolution ambiguity and stops nulls from escaping
-      silently. See NULLABLE_IMPLICIT_UNWRAP below if you need the old behaviour
-      while migrating.
+      silently: unwrapping to a bare T is always a deliberate T(N) cast.
     * null = null is True (matches .NET Nullable<T>).
     * Ordering is total, with null sorting below every value. This is NOT SQL
       three-valued logic: Null < AnyValue is True, not Unknown.
@@ -28,13 +27,6 @@
 {$IF CompilerVersion < 34.0}
   {$MESSAGE FATAL 'radNullable requires Delphi 10.4 Sydney or later (custom managed record operators).'}
 {$IFEND}
-
-{ Define NULLABLE_IMPLICIT_UNWRAP to restore the implicit TNullable<T> -> T
-  conversion. Off by default: it reintroduces the ambiguity between lifting the
-  right-hand side and unwrapping the left-hand side in comparisons, and it lets
-  a null escape into ordinary code with no visible null check. Intended only as
-  a migration aid. }
-{.$DEFINE NULLABLE_IMPLICIT_UNWRAP}
 
 interface
 
@@ -127,9 +119,6 @@ type
     class operator Implicit(const AValue: T): TNullable<T>;
     class operator Implicit(const ANull: TNullValue): TNullable<T>;
     class operator Explicit(const AValue: TNullable<T>): T;
-  {$IFDEF NULLABLE_IMPLICIT_UNWRAP}
-    class operator Implicit(const AValue: TNullable<T>): T;
-  {$ENDIF}
 
     { The mixed TNullable<T> / T overloads are what make comparisons resolve
       deterministically. Without them the compiler is free to either lift the
@@ -423,14 +412,6 @@ class operator TNullable<T>.Explicit(const AValue: TNullable<T>): T;
 begin
   Result := AValue.GetValue; // raises when null
 end;
-
-
-{$IFDEF NULLABLE_IMPLICIT_UNWRAP}
-class operator TNullable<T>.Implicit(const AValue: TNullable<T>): T;
-begin
-  Result := AValue.GetValue; // raises when null
-end;
-{$ENDIF}
 
 
 { Equality }

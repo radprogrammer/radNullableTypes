@@ -352,3 +352,49 @@ Fix: add `inline;` to the implementation, or drop it from the declaration (both/
 Acceptance criteria:
 - [ ] The `inline` directive is consistent between declaration and implementation.
 ---
+Title: Remove the NULLABLE_IMPLICIT_UNWRAP migration option
+Issue: #12
+Status: closed
+Labels: enhancement, breaking-change
+Body:
+Remove the `NULLABLE_IMPLICIT_UNWRAP` conditional-compilation option and the implicit
+`TNullable<T> -> T` conversion operator it enables. Off by default today; this drops it
+entirely.
+
+Not a proven bug -- to be accurate about the rationale. With the define ON the library
+compiles clean and the full test suite passes (verified), and comparisons stay correct:
+the I-4 mixed operators (`Equal(TNullable<T>, T)` etc.) win overload resolution over the
+unwrap path with zero conversions, so `N = 5` resolves to the mixed operator (returns
+False for a null `N`) rather than unwrapping-and-raising. So it is NOT "provably wrong".
+
+Why remove it anyway:
+1. It defeats the type's core purpose in `T`-context that has no competing operator --
+   `var I: Integer := N;`, a `T`-typed parameter `Foo(N)`, `N + 1`. There the implicit
+   unwrap is the only path, so null-unsafe code COMPILES and raises `ENullableValueMissing`
+   at runtime instead of failing at compile time. That is exactly the null-escape hazard
+   the type exists to prevent, and it contradicts design-invariant I-3 (implicit-in,
+   explicit-out).
+2. Its own justification is stale. The unit comment defends the default-off with "it
+   reintroduces the ambiguity ... in comparisons" -- true before the I-4 mixed operators
+   existed, but those operators now neutralise that specific concern. So the option
+   guards a non-problem while enabling a real footgun, and the comment misleads.
+3. It is a migration aid for porting from other nullable libraries. This is a young
+   library whose known consumers do not use it; it is dead weight documenting a hazard.
+
+Breaking change: acceptable pre-1.0 and off by default, so no default behaviour changes.
+Any consumer that had explicitly defined the symbol must switch to explicit `T(N)`
+unwrap. Low risk (no known consumer enables it).
+
+Scope:
+- Delete the `{$IFDEF NULLABLE_IMPLICIT_UNWRAP}` operator in `radNullable.pas` (interface
+  and implementation) and the `{.$DEFINE NULLABLE_IMPLICIT_UNWRAP}` line + its comment.
+- Update the unit header comment that describes the option.
+- Remove the "Migration aid" section from README.md.
+- If invariant I-3 references the option as an escape hatch, update that note.
+
+Acceptance criteria:
+- [ ] `NULLABLE_IMPLICIT_UNWRAP` appears nowhere in the source, README, or invariant doc.
+- [ ] `Integer(TNullable<Integer>.Null)` (explicit unwrap) still raises; implicit
+      assignment `var I: Integer := N;` no longer compiles.
+- [ ] Full suite still builds and passes with the `CI` define.
+---

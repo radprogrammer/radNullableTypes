@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.1.17.0
+- **Breaking (off-by-default option removed):** delete the `NULLABLE_IMPLICIT_UNWRAP` conditional-compilation option and the implicit `TNullable<T>` -> `T` operator it enabled. Unwrapping to a bare `T` is now always an explicit `T(N)` cast, keeping the type's compile-time null safety. Any code that had defined the symbol must switch to explicit casts.
+[#12](https://github.com/radprogrammer/radNullableTypes/issues/12)
+
 ## v0.1.14.0
 - Extend the `TNullableRtti` bridge to recognize `TTriState<T>` and drive its three-state serialization: `IsTriState` / `GetTriStateValueType` / `Presence`, per-instance `TryGetTriStateValue` and `SetTriStateUnset` / `SetTriStateNull` / `SetTriStateValue`, and the `TriStateToJSON` (omit / null / value) and `TriStateFromJSON` (absent / null / value) convenience pair. Recognition follows the same name+shape gate as `TNullable` (accepting `tkMRecord`); existing nullable paths are unchanged. Verified on the Delphi 10.4 floor.
 [#2](https://github.com/radprogrammer/radNullableTypes/issues/2)

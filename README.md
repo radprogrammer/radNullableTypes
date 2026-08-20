@@ -246,13 +246,6 @@ rather than a widened nullable -- are documented in
 Read it before changing operator overloads, the `{$RTTI EXPLICIT FIELDS}`
 directive, or anything in the runtime RTTI layer.
 
-## Migration aid
-
-Define `NULLABLE_IMPLICIT_UNWRAP` to restore the implicit `TNullable<T>` -> `T`
-conversion. It is **off by default**: it reintroduces operator-resolution
-ambiguity in comparisons and lets a null escape with no visible check. Intended
-only as a temporary aid while migrating existing code.
-
 ## Tests
 
 A DUnitX suite lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`

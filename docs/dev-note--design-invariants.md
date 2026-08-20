@@ -71,21 +71,26 @@ emit empty objects. The failure is invisible -- no exception, just wrong output.
 
 Rule:
 `Implicit` operators convert a value (or the null sentinel) *into* `TNullable<T>`.
-Converting *out* to the bare `T` is `Explicit` only. The implicit unwrap
-(`TNullable<T>` -> `T`) is gated behind the `NULLABLE_IMPLICIT_UNWRAP` define,
-which is off by default and exists solely as a migration aid.
+Converting *out* to the bare `T` is `Explicit` only -- there is no implicit
+`TNullable<T>` -> `T` operator. Unwrapping is always a deliberate `T(N)` cast.
 
 Why it exists:
-An implicit unwrap lets a null escape into ordinary code with no visible null check,
-and it reintroduces operator-resolution ambiguity in comparisons (the compiler is
-free to either lift the right-hand `T` or unwrap the left-hand nullable). Requiring
-an explicit cast out keeps null from leaking silently and makes the unwrap a
-deliberate, greppable act.
+An implicit unwrap lets a null escape into ordinary code with no visible null check --
+in `T`-context that has no competing operator (assignment to a `T`, a `T`-typed
+argument, arithmetic) it makes null-unsafe code compile and then raise at runtime,
+defeating the type's compile-time null safety. Requiring an explicit cast out keeps
+null from leaking silently and makes the unwrap a deliberate, greppable act.
 
 What breaks if violated:
 Nulls propagate into code that never checked for them, surfacing as an
-`ENullableValueMissing` far from the assignment that introduced them -- or, with the
-migration define on, as version-dependent comparison results.
+`ENullableValueMissing` far from the assignment that introduced them, instead of a
+compile error at the point the value was used as a bare `T`.
+
+History: a `NULLABLE_IMPLICIT_UNWRAP` define once restored the implicit unwrap as a
+migration aid (off by default). It was removed (#12): it defeated the null safety
+above, and its stated justification -- comparison ambiguity -- no longer held once the
+mixed comparison operators (I-4) were added, since those win overload resolution over
+the unwrap path.
 
 ---
 
