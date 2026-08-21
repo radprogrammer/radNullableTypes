@@ -68,9 +68,10 @@ begin
   Email := 'a@b.c';   // set a new value
   Phone := NullValue; // explicitly clear
 
-  Writeln('  Name  : ', DescribeState(Name));
-  Writeln('  Email : ', DescribeState(Email));
-  Writeln('  Phone : ', DescribeState(Phone));
+  // Demonstrate tri-state
+  Writeln('  Name  : ', DescribeState(Name));         // Unset
+  Writeln('  Email : ', DescribeState(Email));        // Value
+  Writeln('  Phone : ', DescribeState(Phone));        // Null
 
   Patch := TJSONObject.Create;
   try
@@ -78,7 +79,7 @@ begin
     AddTriState(Patch, 'email', TypeInfo(TTriState<string>), @Email);
     AddTriState(Patch, 'phone', TypeInfo(TTriState<string>), @Phone);
     Writeln;
-    Writeln('  emitted PATCH body: ', Patch.ToJSON);
+    Writeln('  emitted PATCH body: ', Patch.ToJSON);   // Note that "name" is missing: { "email" : "a@b.c", "phone" : null }
   finally
     Patch.Free;
   end;
