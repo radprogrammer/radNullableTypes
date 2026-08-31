@@ -7,6 +7,11 @@
 </p>
 
 ---
+[![Delphi](https://img.shields.io/badge/delphi-red)](https://www.embarcadero.com/products/delphi)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![RAD Programmer](https://img.shields.io/badge/org-radprogrammer-red)](https://github.com/radprogrammer)
+
+
 
 ### radNullableTypes
 
@@ -288,14 +293,21 @@ directive, or anything in the runtime RTTI layer.
 
 ## Tests
 
-A DUnitX suite lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`
+A DUnitX suite with 80+ tests lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`
 define when building headless so the TestInsight runner is not activated:
 
 ```
 /p:DCC_Define="$(DCC_Define);CI"
 ```
 
-## License
+---
 
-MIT -- Copyright (c) 2026 Darian Miller.
-See <https://github.com/radprogrammer/radNullableTypes>.
+<div align="center">
+<a href="https://www.embarcadero.com/products/delphi" target="_blank">
+  <img src="https://www.embarcadero.com/images/logos/delphi-logo-128.webp"
+       alt="Modern Delphi Logo"
+       width="64" />
+</a>
+<br/>
+Built for Delphi Developers
+</div>
