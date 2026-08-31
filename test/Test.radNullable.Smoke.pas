@@ -11,11 +11,11 @@ type
   TDUnitXToolingValidation = class
   public
 
-  ///<summary> Smoke test just to ensure the basic tooling is operational </summary>
-  [Test] procedure ShouldReportSuccess;
+    ///<summary> Smoke test just to ensure the basic tooling is operational </summary>
+    [Test] procedure ShouldReportSuccess;
 
-  ///<summary>Precommit hook expects /source/radNullable.Info.pas to have a version</summary>
-  [Test] procedure EnsureVersionDefined;
+    ///<summary>Precommit hook expects /source/radNullable.Info.pas to have a version</summary>
+    [Test] procedure EnsureVersionDefined;
   end;
 
 

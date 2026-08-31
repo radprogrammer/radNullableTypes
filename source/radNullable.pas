@@ -47,7 +47,7 @@ type
   TNullValue = record
   end;
 
-{ Expose the private fields to RTTI so that RTTI-driven serializers can read and
+  { Expose the private fields to RTTI so that RTTI-driven serializers can read and
   write FValue / FHasValue. Without this a TNullable<T> serializes as an empty
   object. }
 {$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected, vcPublic])}
