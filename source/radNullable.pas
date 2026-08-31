@@ -1,4 +1,4 @@
-﻿unit radNullable;
+unit radNullable;
 
 (*
   radNullable
@@ -32,7 +32,6 @@ interface
 
 uses
   System.SysUtils,
-  System.TypInfo,
   System.Generics.Defaults;
 
 type
@@ -317,7 +316,11 @@ var
     Named NullValue rather than Null to avoid colliding with System.Variants.Null. }
   NullValue: TNullValue;
 
+
 implementation
+uses
+  System.TypInfo;
+
 
 { TNullable<T> }
 
@@ -519,7 +522,7 @@ begin
 end;
 
 
-{ Ordering — total, null lowest. Not SQL three-valued logic. }
+{ Ordering -- total, null lowest. Not SQL three-valued logic. }
 
 class operator TNullable<T>.LessThan(const ALeft, ARight: TNullable<T>): Boolean;
 begin

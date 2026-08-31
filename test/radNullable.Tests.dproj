@@ -99,6 +99,11 @@
             <MainSource>MainSource</MainSource>
         </DelphiCompile>
         <DCCReference Include="Test.radNullable.Smoke.pas"/>
+        <DCCReference Include="Test.radNullable.Core.pas"/>
+        <DCCReference Include="Test.radNullable.Comparers.pas"/>
+        <DCCReference Include="Test.radNullable.Rtti.pas"/>
+        <DCCReference Include="Test.radNullable.TriState.pas"/>
+        <DCCReference Include="Test.radNullable.TriStateRtti.pas"/>
         <DCCReference Include="..\source\radNullable.pas"/>
         <DCCReference Include="..\source\radNullable.Rtti.pas"/>
         <DCCReference Include="..\source\radNullable.Info.pas"/>

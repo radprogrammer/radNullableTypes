@@ -1,4 +1,4 @@
-﻿unit radNullable.Rtti;
+unit radNullable.Rtti;
 
 (*
   radNullable.Rtti
@@ -25,8 +25,8 @@
   IsNullable call will quietly return False.
 
   ABSENT vs NULL: ToJSON returns TJSONNull for a null nullable. A serializer
-  that needs to distinguish "omit the property" from "emit null" — JSON Merge
-  Patch, and the PATCH endpoints of most cloud providers — must test HasValue
+  that needs to distinguish "omit the property" from "emit null" -- JSON Merge
+  Patch, and the PATCH endpoints of most cloud providers -- must test HasValue
   itself and skip the property. A two-state nullable cannot express that
   difference on its own.
 
@@ -52,12 +52,10 @@
 interface
 
 uses
-  System.SysUtils,
   System.TypInfo,
   System.Rtti,
   System.Variants,
   System.JSON,
-  System.DateUtils,
   System.SyncObjs,
   System.Generics.Collections,
   radNullable;
@@ -109,8 +107,8 @@ type
     class var FTriCache: TDictionary<PTypeInfo, TTriStateTypeInfo>;
     class var FLock: TCriticalSection;
     class var FDateTimesAreUTC: Boolean;
-    class constructor Create;
-    class destructor Destroy;
+    class constructor CreateClass;
+    class destructor DestroyClass;
     class function CheckNullable(ATypeInfo: PTypeInfo): TNullableTypeInfo; static;
     class function CheckTriState(ATypeInfo: PTypeInfo): TTriStateTypeInfo; static;
     class function TypeNameOf(ATypeInfo: PTypeInfo): string; static;
@@ -166,7 +164,7 @@ type
     class function AsString<T>(const ANullable: TNullable<T>; const ANullText: string = ''): string; static;
 
     { ---------------------------------------------------------------------
-      Runtime layer — AInstance is a pointer to the TNullable<T> record itself,
+      Runtime layer -- AInstance is a pointer to the TNullable<T> record itself,
       e.g. TRttiField.GetValue(...).GetReferenceToRawData, or the address of a
       field within an object.
       --------------------------------------------------------------------- }
@@ -261,7 +259,9 @@ type
 
 
 implementation
-
+uses
+  System.SysUtils,
+  System.DateUtils;
 
 { TNullableTypeInfo }
 
@@ -279,7 +279,7 @@ end;
 
 { TNullableRtti }
 
-class constructor TNullableRtti.Create;
+class constructor TNullableRtti.CreateClass;
 begin
   FContext := TRttiContext.Create;
   FContext.KeepContext; // keep the RTTI pool alive so cached TRttiFields stay valid
@@ -289,7 +289,7 @@ begin
   FDateTimesAreUTC := True;
 end;
 
-class destructor TNullableRtti.Destroy;
+class destructor TNullableRtti.DestroyClass;
 begin
   FreeAndNil(FLock);
   FreeAndNil(FCache);
@@ -517,6 +517,8 @@ begin
         TryGetTriStateValue(ATypeInfo, AInstance, LValue);
         AJSON := ValueToJSON(LInfo.ValueType, LValue);
       end;
+    else
+      raise Exception.Create('TNullableRtti has unhandled Presence type');
   end;
   Result := True;
 end;
@@ -639,7 +641,7 @@ begin
 end;
 
 
-class function TNullableRtti.AsString<T>(const ANullable: TNullable<T>; const ANullText: string): string;
+class function TNullableRtti.AsString<T>(const ANullable: TNullable<T>; const ANullText: string = ''): string;
 var
   LInfo: PTypeInfo;
   LValue: TValue;
