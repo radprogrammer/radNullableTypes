@@ -1,6 +1,13 @@
 unit radNullable.Rtti;
-
 (*
+  TNullable<T> for Delphi 10.4 and higher
+
+  https://github.com/radprogrammer/radNullableTypes
+
+  License: MIT
+  Copyright (c) 2026 Darian Miller
+
+
   radNullable.Rtti
   ---------------------
   Variant, TValue and JSON conversions for TNullable<T>.

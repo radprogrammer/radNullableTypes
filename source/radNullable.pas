@@ -1,6 +1,15 @@
 unit radNullable;
 
 (*
+
+  TNullable<T> for Delphi 10.4 and higher
+
+  https://github.com/radprogrammer/radNullableTypes
+
+  License: MIT
+  Copyright (c) 2026 Darian Miller
+
+
   radNullable
   ----------------
   A focused, dependency-light nullable value type for Delphi.
@@ -22,6 +31,7 @@ unit radNullable;
   RTTI-driven serializers can reach them. Variant / TValue / JSON conversions
   live in the companion unit radNullable.Rtti so that this unit stays free
   of System.Rtti and System.JSON.
+
 *)
 
 {$IF CompilerVersion < 34.0}
@@ -39,17 +49,16 @@ type
   ENullableValueMissing = class(ENullable);
 
   /// <summary>
-  ///   Stateless sentinel used to express "no value" in assignments and
-  ///   comparisons. Use the NullValue global below:
+  ///   Stateless sentinel used to express "no value" in assignments and comparisons.
+  ///   Example use of the `NullValue` global:
   ///     N := NullValue;
   ///     if N = NullValue then ...
   /// </summary>
   TNullValue = record
   end;
 
-  { Expose the private fields to RTTI so that RTTI-driven serializers can read and
-  write FValue / FHasValue. Without this a TNullable<T> serializes as an empty
-  object. }
+// Expose the private fields to RTTI so that RTTI-driven serializers can read and write FValue / FHasValue. 
+// Without this a TNullable<T> serializes as an empty object.
 {$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected, vcPublic])}
 
   TNullable<T> = record
