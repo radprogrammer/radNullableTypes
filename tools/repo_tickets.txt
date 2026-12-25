@@ -1,7 +1,7 @@
-# Tickets for the private source code repo for RAD Programmer nullable types for Delphi 10.4 and higher
+# Tickets for RAD Programmer's source code repo for nullable types (Compatible with Delphi 10.4 and higher)
 # Repo remote url: https://github.com/radprogrammer/radNullableTypes
 # File used by create-github-issues.ps1
-# dev-automation-tooling script & document reference: C:\code\dev-automation-tooling
+# Local/maintainer dev-automation-tooling script & document reference: C:\code\dev-automation-tooling
 ---
 Title: Implement TTriState<T> tri-state presence type composed over TNullable<T>
 Issue: #1
