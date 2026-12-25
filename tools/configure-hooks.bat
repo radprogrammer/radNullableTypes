@@ -1,3 +1,3 @@
 @echo off
-git config core.hooksPath Tools/hooks
-echo Git hooks configured: Tools/hooks
+git config core.hooksPath tools/hooks
+echo Git hooks configured: tools/hooks
