@@ -19,8 +19,11 @@ Each invariant states:
 The two core units are deliberately layered so that merely declaring a nullable
 field does not pull heavy RTLs into the declaring unit:
 
-- `radNullable.pas` -- the core `TNullable<T>` and `TTriState<T>` records, depending
-  only on `System.SysUtils`, `System.TypInfo`, `System.Generics.Defaults`.
+- `radNullable.pas` -- the core `TNullable<T>` and `TTriState<T>` records. Its
+  INTERFACE section uses only `System.SysUtils` and `System.Generics.Defaults`;
+  `System.TypInfo` is used from the implementation section alone (it is needed only
+  by `TypeName`). Keeping it out of the interface means a unit that merely declares
+  a nullable field does not transitively see `System.TypInfo` either.
 - `radNullable.Rtti.pas` -- all `Variant` / `TValue` / JSON conversions, isolated
   behind `TNullableRtti` so the core stays free of `System.Rtti`, `System.Variants`,
   and `System.JSON`.
@@ -50,9 +53,17 @@ contract collapses silently.
 ## I-2: Private fields are exposed to RTTI on purpose
 
 Rule:
-`radNullable.pas` declares `{$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected,
-vcPublic])}` over `TNullable<T>`, exposing `FValue` / `FHasValue`. This directive
-must not be removed or narrowed.
+`radNullable.pas` opens `{$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected,
+vcPublic])}` before `TNullable<T>` and `TTriState<T>`, exposing `FValue` /
+`FHasValue` and `FNullable` / `FIsSet`. That exposure must not be removed or
+narrowed while those two records are declared.
+
+It is then deliberately closed again with `{$RTTI EXPLICIT FIELDS([vcPublic,
+vcPublished])}` immediately after them, scoping the private-field exposure to
+exactly the two records the bridge reaches into: `TNullableComparer<T>` and the
+alias block that follow have no fields the bridge reads. That second directive is
+part of this invariant rather than a breach of it -- do not "restore" the broad
+form over the rest of the unit.
 
 Why it exists:
 The entire runtime layer of `radNullable.Rtti` (`Inspect`, `IsNullable`,
@@ -237,8 +248,9 @@ caller assumes the callee freed a returned value).
 
 Rule:
 `TNullableRtti` holds one `TRttiContext` open via `KeepContext` for the life of the
-class, caches one `TNullableTypeInfo` per `PTypeInfo` behind a critical section, and
-those cached `TRttiField` references are handed out to callers.
+class and caches a description per `PTypeInfo` behind a single critical section --
+`TNullableTypeInfo` in `FCache` and `TTriStateTypeInfo` in `FTriCache`, both guarded
+by the same `FLock`. The cached `TRttiField` references are handed out to callers.
 
 Why it exists:
 `TRttiField` references are only valid while the owning `TRttiContext` pool is alive.
@@ -338,3 +350,63 @@ is what keeps a foreign look-alike out. The field names `FNullable` / `FIsSet` a
 therefore load-bearing: renaming them, or dropping the nested type below a nullable,
 silently makes `IsTriState` return False and the three-state serialization stops
 engaging -- the same invisible-failure class as the tkMRecord gap in I-12.
+
+---
+
+## I-14: Every conversion failure raises ENullableConversion, naming what failed
+
+Rule:
+Every failure in the conversion layer of `radNullable.Rtti` raises
+`ENullableConversion` (an `ENullable` descendant), and the message names the target
+type -- plus, on a JSON-kind mismatch, the kind that actually arrived. No foreign
+exception class may escape the unit: in particular no raw `EInvalidCast` from a hard
+`as` cast, and no bare `Exception`.
+
+Why it exists:
+A caller of `FromJSON` / `JSONToValue` / `SetInstanceValue` needs exactly one
+exception class to handle. A hard `(AJSON as TJSONNumber)` cast leaks
+`EInvalidCast`, which is indistinguishable from an unrelated defect and says nothing
+about which type failed to convert -- the gap #7 was filed for. Naming the target
+type and the JSON kind is what makes a decode failure diagnosable in a serializer
+walking dozens of fields.
+
+What breaks if violated:
+A consumer's `except on ENullableConversion` quietly stops catching decode failures,
+so a malformed payload surfaces as an unhandled `EInvalidCast` far from the field
+that produced it. `NumericText` is the guard that keeps the numeric branches inside
+the contract by accepting a quoted numeric string and raising cleanly on anything
+else. The whole contract is pinned by the error-path tests in
+`Test.radNullable.Rtti` (#16), which assert message CONTENT and not merely the
+exception class -- a class-only assertion would let a message regression through.
+
+Note: the unreachable `else` in `TriStateToJSON` is typed `ENullableConversion` for
+this reason even though `TTriStatePresence` has exactly the three states handled
+above. A guard that should never fire is still bound by the contract if it ever does.
+
+---
+
+## I-15: An empty TValue means null in both conversion layers
+
+Rule:
+An empty `TValue` maps to null in BOTH layers. `FromValue<T>(TValue.Empty)` returns
+a null nullable, and `SetInstanceValue(..., TValue.Empty)` routes through
+`SetInstanceNull` rather than storing anything. The `IsEmpty` guard in
+`SetInstanceValue` must run BEFORE the cast attempt.
+
+Why it exists:
+`TValue.Empty.TryCast` into the inner type SUCCEEDS, yielding a default-constructed
+value. Without an explicit, early guard the runtime path therefore stores
+`Default(T)` and sets `FHasValue := True` -- a nullable reporting `HasValue` for a
+value that was never supplied, while the compile-time path given the same input
+returns null. An RTTI-driven serializer that reads an absent member into a `TValue`
+and passes it straight through would turn "absent" into a present zero or empty
+string. The ordering is load-bearing: a guard placed after the cast never fires,
+because the cast has already succeeded.
+
+What breaks if violated:
+The two layers disagree on identical input, and absent values silently become
+present defaults -- the null-vs-value confusion this library exists to prevent,
+reintroduced at the serializer boundary where it is hardest to see. `MakeNullable`'s
+own `IsEmpty` check is redundant rather than load-bearing now; it is kept so the
+boxing path does not depend on the callee for its early-out, and both behaviours are
+asserted (#17).

@@ -3,6 +3,12 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.6.48.0
+- Fix: the conversion layer now honours its documented error contract everywhere. Six `JSONToValue` branches (`TDateTime`, `TDate`, `TTime`, `Boolean`, enum, `TGUID`) used hard `as TJSON...` casts and the raising RTL converters, so a wrong JSON kind leaked `EInvalidCast` and malformed-but-right-kind text leaked `EConvertError` -- both escaping the `ENullableConversion` contract that only the numeric branches had honoured since v0.1.12.0. The compile-time `FromValue<T>` / `FromJSON<T>` and the whole `ValueToJSON` encode path had the same gap. Decoder tolerance is deliberately unchanged: a quoted `"true"` or a numeric enum ordinal is still rejected, just cleanly.
+[#19](https://github.com/radprogrammer/radNullableTypes/issues/19)
+- Add `CONTRIBUTING.md`: pull requests are not accepted, issues are the recommended channel. Reuse and forking remain explicitly fine under MIT -- only upstream contribution is closed.
+- Document invariants I-14 (every conversion failure raises `ENullableConversion`) and I-15 (an empty `TValue` means null in both layers), and correct three stale claims in the invariant note -- the core's interface-section dependencies, the deliberate re-narrowing of `{$RTTI EXPLICIT FIELDS}` after the two records, and the second `TTriStateTypeInfo` cache added with the tri-state bridge.
+
 ## v0.5.43.0
 - Add `Test.radNullable.Aliases` -- every declared `TNullable*` and `TTriState*` alias now walks its full contract, so all 22 scalar instantiations are exercised rather than merely declared (`TGUID`, `Currency`, `Single`, `TDateTime` and friends had never executed a line). In Delphi each closed instantiation is separately generated code, so this is a real per-type guarantee.
 - Close the last reachable gaps in `radNullable.pas` (99.5%): the nullable-vs-nullable `<>` operator, which was the one shape of the I-4 symmetric set never asserted, and the parameterless `ValueOrDefault` on a nullable that holds a value. The single remaining line is `TypeName`'s fallback for a `T` with no RTTI.

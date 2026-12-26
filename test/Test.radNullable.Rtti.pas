@@ -74,6 +74,14 @@ type
     [Test] procedure RuntimeHelpersRejectNonNullableTypes;
     [Test] procedure SetInstanceValueRejectsUncastableValue;
     [Test] procedure SetInstanceValueMapsEmptyValueToNull;   // #17
+
+    { I-14 completion (#19). The #7 work only covered the NUMERIC branches, so a
+      wrong JSON kind against a date / time / boolean / enum / GUID target still
+      leaked EInvalidCast, and malformed-but-right-kind text leaked EConvertError
+      from the raising RTL converters. }
+    [Test] procedure JSONToValueRejectsWrongKindForQuotedTargets;
+    [Test] procedure JSONToValueRejectsMalformedDateTimeAndGuidText;
+    [Test] procedure CompileTimeLayerWrapsTypeMismatches;
   end;
 
 implementation
@@ -1000,6 +1008,147 @@ begin
   V := TNullableRtti.MakeNullable(TypeInfo(TNullable<Integer>), TValue.Empty);
   Assert.IsFalse(TNullableRtti.InstanceHasValue(TypeInfo(TNullable<Integer>), V.GetReferenceToRawData),
     'MakeNullable must box a null for an empty TValue');
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsWrongKindForQuotedTargets;
+var
+  LNum: TJSONNumber;
+  LStr: TJSONString;
+
+  procedure AssertNames(const AMsg, ATypeName: string);
+  begin
+    Assert.IsTrue(AMsg.Contains(ATypeName), 'the target type must be named; got: ' + AMsg);
+    Assert.IsTrue(AMsg.Contains('TJSON'), 'the JSON kind must be named; got: ' + AMsg);
+  end;
+
+begin
+  { Each of these used to be a hard "as TJSONString" / "as TJSONBool" cast, so a
+    number on the wire produced a raw EInvalidCast that escaped the unit's contract. }
+  LNum := TJSONNumber.Create(1);
+  try
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TDateTime), LNum);
+      end), 'TDateTime');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TDate), LNum);
+      end), 'TDate');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TTime), LNum);
+      end), 'TTime');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TRttiColor), LNum);
+      end), 'TRttiColor');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TGUID), LNum);
+      end), 'TGUID');
+
+    // Boolean expects a JSON bool; a number is a clean rejection, not a coercion.
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Boolean), LNum);
+      end), 'Boolean');
+  finally
+    LNum.Free;
+  end;
+
+  { A quoted "true" is likewise rejected rather than coerced -- this pins the
+    deliberate decision NOT to widen what the decoder accepts. }
+  LStr := TJSONString.Create('true');
+  try
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Boolean), LStr);
+      end), 'Boolean');
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsMalformedDateTimeAndGuidText;
+var
+  LStr: TJSONString;
+
+  function MsgFor(ATypeInfo: PTypeInfo): string;
+  begin
+    Result := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(ATypeInfo, LStr);
+      end);
+  end;
+
+begin
+  { Right kind, unparseable content. These previously reached ISO8601ToDate /
+    StrToDate / StrToTime / StringToGUID, all of which raise EConvertError -- a
+    foreign class that escaped the unit just as EInvalidCast did. }
+  LStr := TJSONString.Create('not-a-date');
+  try
+    Assert.IsTrue(MsgFor(TypeInfo(TDateTime)).Contains('TDateTime'), 'malformed ISO date-time must name the target');
+    Assert.IsTrue(MsgFor(TypeInfo(TDate)).Contains('TDate'), 'malformed ISO date must name the target');
+    Assert.IsTrue(MsgFor(TypeInfo(TTime)).Contains('TTime'), 'malformed ISO time must name the target');
+    Assert.IsTrue(MsgFor(TypeInfo(TGUID)).Contains('TGUID'), 'malformed GUID must name the target');
+  finally
+    LStr.Free;
+  end;
+
+  // A GUID-shaped-but-invalid string must also be rejected cleanly.
+  LStr := TJSONString.Create('{not-a-guid}');
+  try
+    Assert.IsTrue(MsgFor(TypeInfo(TGUID)).Contains('TGUID'), 'a malformed GUID body must raise cleanly');
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.CompileTimeLayerWrapsTypeMismatches;
+var
+  LMsg: string;
+begin
+  { FromVariant already wrapped its failure; FromValue did not, so a TValue that
+    cannot become T leaked EInvalidCast from the compile-time layer. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromValue<Integer>(TValue.From<string>('not-a-number'));
+    end);
+  Assert.IsTrue(LMsg.Contains('Integer'), 'the target type must be named; got: ' + LMsg);
+
+  { The encode side of the GUID path: a GUID PTypeInfo paired with a TValue holding
+    something else must not leak EInvalidCast either. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ValueToJSON(TypeInfo(TGUID), TValue.From<Integer>(1)).Free;
+    end);
+  Assert.IsTrue(LMsg.Contains('TGUID'), 'the GUID encode guard must name the target; got: ' + LMsg);
+
+  { Probe the remaining encode accessors: ValueToJSON reads the TValue through
+    AsInt64 / AsExtended / AsString according to ATypeInfo, so a caller that pairs a
+    PTypeInfo with a TValue of another kind exercises those. Unlike JSONToValue, this
+    input comes from the serializer's own code rather than the wire, but I-14 admits
+    no exceptions, so it is asserted here too. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ValueToJSON(TypeInfo(Integer), TValue.From<string>('not-a-number')).Free;
+    end);
+  Assert.IsTrue(LMsg.Contains('Integer'), 'a mismatched integer encode must name the target; got: ' + LMsg);
 end;
 
 initialization

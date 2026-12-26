@@ -801,3 +801,88 @@ Acceptance criteria:
       (69.3 percent today), since it is headed for a public README
 - [ ] Suite builds and passes headless with the `CI` define; test count reported
       in the commit message
+---
+Title: Complete the I-14 error contract -- six JSONToValue branches and three AsType sites still leak EInvalidCast / EConvertError
+Issue: #19
+Status: closed
+Labels: bug
+Body:
+Invariant I-14 states that every conversion failure in `radNullable.Rtti` raises
+`ENullableConversion` and that no foreign exception class escapes the unit. An audit
+of the code against that invariant shows it is only true for the branches #7
+actually touched -- the NUMERIC decode paths. Six decode branches and three
+compile-time call sites still leak.
+
+The asymmetry is the tell: the numeric branches use `TryStrToInt64` / `TryStrToUInt64`
+/ `TryStrToCurr` / `TryStrToFloat` plus an explicit raise, while the date, time,
+boolean, enum and GUID branches use hard `as` casts and the RAISING RTL converters
+with no guard. The comment at radNullable.Rtti.pas line 836 even states the
+principle -- "raise the unit's own exception rather than letting a hard
+`as TJSONNumber` cast leak an EInvalidCast" -- directly above six sibling hard casts
+that were never fixed.
+
+Hard `as TJSON...` casts, leaking EInvalidCast:
+
+    908   TDateTime   as TJSONString   leaks when a timestamp arrives as a number
+    916   TDate       as TJSONString   leaks when a date arrives as a number
+    925   TTime       as TJSONString   leaks when a time arrives as a number
+    946   Boolean     as TJSONBool     leaks on a quoted "true", or 1 / 0
+    949   enum        as TJSONString   leaks when an enum arrives as its ordinal
+    971   TGUID       as TJSONString   leaks when a GUID arrives as a number
+
+Raising RTL converters, leaking EConvertError:
+
+    908   ISO8601ToDate   malformed ISO text
+    916   StrToDate       text that is not yyyy-MM-dd
+    925   StrToTime       text that is not HH:mm:ss.zzz
+    971   StringToGUID    malformed GUID string
+    957   TValue.Cast     cast failure (EInvalidCast)
+
+Compile-time layer, same class of gap and internally inconsistent -- `FromVariant`
+(601) wraps its failure, but these do not:
+
+    637   FromValue<T>     AValue.AsType<T>
+    653   FromJSON<T>      JSONToValue(...).AsType<T>
+    824   ValueToJSON      AValue.AsType<TGUID> on the GUID encode path
+
+Why the existing tests missed it: `JsonDecodeKindMismatchRaisesCleanly` and the #16
+error-path additions all probe NUMERIC targets, which are exactly the branches
+`NumericText` already protects. Nothing tested a wrong JSON kind against a date,
+boolean, enum or GUID target.
+
+Scope -- error contract ONLY, no new tolerance:
+
+1. Add a `StringText` helper mirroring `NumericText`: return the value when the node
+   is a `TJSONString`, otherwise raise `ENullableConversion` naming the target type
+   and the kind received. Use it for the TDateTime / TDate / TTime / enum / TGUID
+   branches.
+2. Add the boolean equivalent for the `TJSONBool` branch.
+3. Replace the raising RTL converters with their `Try` counterparts
+   (`TryISO8601ToDate`, `TryStrToDate`, `TryStrToTime`) plus an explicit raise, to
+   match how the numeric branches already work. `StringToGUID` has no `Try`
+   counterpart on the 10.4 floor, so guard it with a try/except on `EConvertError`
+   and re-raise as `ENullableConversion`.
+4. Replace `TValue.Cast` with `TryCast` and `AsType<T>` with `TryAsType<T>` at the
+   four remaining sites, raising `ENullableConversion` on failure.
+
+Explicitly OUT of scope: widening what the decoder ACCEPTS. Do not start coercing a
+quoted "true" or a numeric enum ordinal. #7 scoped tolerance deliberately to the real
+AWS quoted-long pattern; broadening coercion is a separate decision and would change
+behaviour rather than just the exception class. The `tkString` branch must keep using
+`AJSON.Value` (so a JSON number still decodes into a string field as its token text)
+-- only its `Cast` is being guarded.
+
+Acceptance criteria:
+- [ ] No hard `as TJSON...` cast remains in `JSONToValue`
+- [ ] Every RTL converter failure in the unit surfaces as `ENullableConversion`
+- [ ] `FromValue<T>`, `FromJSON<T>` and the GUID encode path raise
+      `ENullableConversion` rather than `EInvalidCast` on a type mismatch
+- [ ] A wrong JSON kind against a date, time, boolean, enum and GUID target each has
+      a covering test asserting the class AND that the message names the target type
+      and the kind received
+- [ ] Malformed-but-right-kind input (bad ISO text, bad GUID string) also raises
+      `ENullableConversion`, with a covering test
+- [ ] Decoder tolerance is unchanged: existing round-trips and the quoted-numeric
+      tests still pass untouched
+- [ ] Suite builds and passes headless with the `CI` define; test count reported in
+      the commit message

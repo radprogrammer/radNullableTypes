@@ -122,6 +122,8 @@ type
     class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
     class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
     class function NumericText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
+    class function StringText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
+    class function BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean; static;
   public
     /// <summary>
     ///   Describes a type, returning a record whose IsNullable is False when
@@ -630,11 +632,17 @@ end;
 
 
 class function TNullableRtti.FromValue<T>(const AValue: TValue): TNullable<T>;
+var
+  LValue: T;
 begin
   if AValue.IsEmpty then
-    Result := TNullable<T>.Null
-  else
-    Result := TNullable<T>.Create(AValue.AsType<T>);
+    Exit(TNullable<T>.Null);
+  { TryAsType rather than AsType so a mismatch raises ENullableConversion instead of
+    a bare EInvalidCast -- the same treatment FromVariant already gave this case. }
+  if not AValue.TryAsType<T>(LValue) then
+    raise ENullableConversion.CreateFmt('Cannot convert a %s to TNullable<%s>',
+      [TypeNameOf(AValue.TypeInfo), TypeNameOf(System.TypeInfo(T))]);
+  Result := TNullable<T>.Create(LValue);
 end;
 
 
@@ -647,10 +655,18 @@ end;
 
 
 class function TNullableRtti.FromJSON<T>(const AJSON: TJSONValue): TNullable<T>;
+var
+  LValue: T;
 begin
   if (AJSON = nil) or (AJSON is TJSONNull) then
     Exit(TNullable<T>.Null);
-  Result := TNullable<T>.Create(JSONToValue(System.TypeInfo(T), AJSON).AsType<T>);
+  { JSONToValue already raises ENullableConversion for a bad payload; this guards the
+    final unbox, which would otherwise leak EInvalidCast when the decoded TValue
+    cannot become T (e.g. a Double decode targeting a TNullable<Single>). }
+  if not JSONToValue(System.TypeInfo(T), AJSON).TryAsType<T>(LValue) then
+    raise ENullableConversion.CreateFmt('Decoded JSON cannot be stored in TNullable<%s>',
+      [TypeNameOf(System.TypeInfo(T))]);
+  Result := TNullable<T>.Create(LValue);
 end;
 
 
@@ -779,7 +795,15 @@ begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot encode a value with no type information');
 
-  case ATypeInfo^.Kind of
+  { One guard at the boundary rather than a TryAsType at each of the eight accessors
+    below. ValueToJSON reads the TValue through AsInt64 / AsExtended / AsCurrency /
+    AsOrdinal / AsString / AsBoolean / AsUInt64 / AsType<TGUID> according to
+    ATypeInfo, so a caller pairing a PTypeInfo with a TValue of another kind trips
+    whichever one the branch selects. Translating here keeps every accessor -- and any
+    added later -- inside the I-14 contract. Only the two foreign classes I-14 names
+    are caught; an ENullableConversion raised inside the case passes straight through. }
+  try
+    case ATypeInfo^.Kind of
     tkInteger:
       Result := TJSONNumber.Create(AValue.AsInt64);
 
@@ -826,6 +850,15 @@ begin
         raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; encode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
     else
       raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
+    end;
+  except
+    { EInvalidCast only: it is the one foreign class this path can actually produce.
+      Every encoder reached below (FormatDateTime, CurrToStr, DateToISO8601,
+      GetEnumName) is lenient and does not raise on out-of-range input -- verified by
+      probe -- so an EConvertError arm here would be untestable. A future encode
+      branch that introduces a raising converter must guard it or widen this. }
+    on E: EInvalidCast do
+      raise ENullableConversion.CreateFmt('Cannot encode a %s as %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
   end;
 end;
 
@@ -844,6 +877,33 @@ begin
     raise ENullableConversion.CreateFmt('Cannot decode a %s as numeric %s', [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
 end;
 
+class function TNullableRtti.StringText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string;
+begin
+  { Companion to NumericText for the branches that require a quoted value --
+    date/time, non-Boolean enums and TGUID. A hard "as TJSONString" cast here would
+    leak an EInvalidCast when the wire sent a number instead, which breaks the I-14
+    error contract. Deliberately NOT tolerant: unlike NumericText, which accepts a
+    quoted number because AWS really sends large longs that way, there is no
+    demonstrated protocol that sends these kinds unquoted. }
+  if AJSON is TJSONString then
+    Result := TJSONString(AJSON).Value
+  else
+    raise ENullableConversion.CreateFmt('Cannot decode a %s as %s; a JSON string was expected',
+      [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
+end;
+
+class function TNullableRtti.BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean;
+begin
+  { As above, for the Boolean branch. A quoted "true" or a 1/0 is rejected rather
+    than coerced -- widening what the decoder accepts is out of scope here; this only
+    fixes which exception class a rejection raises. }
+  if AJSON is TJSONBool then
+    Result := TJSONBool(AJSON).AsBoolean
+  else
+    raise ENullableConversion.CreateFmt('Cannot decode a %s as %s; a JSON boolean was expected',
+      [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
+end;
+
 class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue;
 var
   LText: string;
@@ -853,6 +913,7 @@ var
   LU64: UInt64;
   LCur: Currency;
   LDbl: Double;
+  LDateTime: TDateTime;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot decode a value with no type information');
@@ -904,8 +965,12 @@ begin
 
     tkFloat:
       if ATypeInfo = System.TypeInfo(TDateTime) then
-        Result := TValue.From<TDateTime>(
-          ISO8601ToDate((AJSON as TJSONString).Value, FDateTimesAreUTC))
+      begin
+        LText := StringText(ATypeInfo, AJSON);
+        if not TryISO8601ToDate(LText, LDateTime, FDateTimesAreUTC) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid ISO 8601 date-time for %s', [LText, TypeNameOf(ATypeInfo)]);
+        Result := TValue.From<TDateTime>(LDateTime);
+      end
       else if ATypeInfo = System.TypeInfo(TDate) then
       begin
         { Parse the ISO text ValueToJSON produced ('yyyy-mm-dd'). Invariant uses
@@ -913,7 +978,10 @@ begin
         LFS := TFormatSettings.Invariant;
         LFS.DateSeparator := '-';
         LFS.ShortDateFormat := 'yyyy-MM-dd';
-        Result := TValue.From<TDate>(StrToDate((AJSON as TJSONString).Value, LFS));
+        LText := StringText(ATypeInfo, AJSON);
+        if not TryStrToDate(LText, LDateTime, LFS) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid ISO date for %s', [LText, TypeNameOf(ATypeInfo)]);
+        Result := TValue.From<TDate>(LDateTime);
       end
       else if ATypeInfo = System.TypeInfo(TTime) then
       begin
@@ -922,7 +990,10 @@ begin
         LFS.TimeSeparator := ':';
         LFS.ShortTimeFormat := 'HH:mm';
         LFS.LongTimeFormat := 'HH:mm:ss.zzz';
-        Result := TValue.From<TTime>(StrToTime((AJSON as TJSONString).Value, LFS));
+        LText := StringText(ATypeInfo, AJSON);
+        if not TryStrToTime(LText, LDateTime, LFS) then
+          raise ENullableConversion.CreateFmt('"%s" is not a valid ISO time for %s', [LText, TypeNameOf(ATypeInfo)]);
+        Result := TValue.From<TTime>(LDateTime);
       end
       else if ATypeInfo = System.TypeInfo(Currency) then
       begin
@@ -943,10 +1014,10 @@ begin
 
     tkEnumeration:
       if IsBooleanType(ATypeInfo) then
-        Result := TValue.FromOrdinal(ATypeInfo, Ord((AJSON as TJSONBool).AsBoolean))
+        Result := TValue.FromOrdinal(ATypeInfo, Ord(BooleanOf(ATypeInfo, AJSON)))
       else
       begin
-        LText := (AJSON as TJSONString).Value;
+        LText := StringText(ATypeInfo, AJSON);
         LOrdinal := GetEnumValue(ATypeInfo, LText);
         if LOrdinal < 0 then
           raise ENullableConversion.CreateFmt('%s is not a member of %s', [LText, TypeNameOf(ATypeInfo)]);
@@ -954,7 +1025,11 @@ begin
       end;
 
     tkString, tkLString, tkWString, tkUString:
-      Result := TValue.From<string>(AJSON.Value).Cast(ATypeInfo);
+      { AJSON.Value (not StringText) on purpose: a JSON number decodes into a string
+        field as its token text, which is existing tolerated behaviour. Only the cast
+        is guarded, so a failure raises ENullableConversion instead of EInvalidCast. }
+      if not TValue.From<string>(AJSON.Value).TryCast(ATypeInfo, Result) then
+        raise ENullableConversion.CreateFmt('Cannot decode "%s" as %s', [AJSON.Value, TypeNameOf(ATypeInfo)]);
 
     tkChar, tkWChar:
       begin
@@ -968,7 +1043,17 @@ begin
 
     tkRecord:
       if ATypeInfo = System.TypeInfo(TGUID) then
-        Result := TValue.From<TGUID>(StringToGUID((AJSON as TJSONString).Value))
+      begin
+        LText := StringText(ATypeInfo, AJSON);
+        { StringToGUID has no Try counterpart on the 10.4 floor, so the EConvertError
+          it raises on a malformed GUID is translated here rather than escaping. }
+        try
+          Result := TValue.From<TGUID>(StringToGUID(LText));
+        except
+          on E: EConvertError do
+            raise ENullableConversion.CreateFmt('"%s" is not a valid GUID for %s', [LText, TypeNameOf(ATypeInfo)]);
+        end;
+      end
       else
         raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; decode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
     else
