@@ -658,6 +658,7 @@ Acceptance criteria:
 ---
 Title: SetInstanceValue turns an empty TValue into HasValue=True holding Default(T), where the compile-time path maps it to null
 Issue: #17
+Status: closed
 Labels: bug
 Body:
 Discovered while implementing the error-path tests for the #7 conversion contract.

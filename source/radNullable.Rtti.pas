@@ -189,6 +189,8 @@ type
     ///   Writes AValue and marks the instance as having a value. AValue is
     ///   cast to the underlying type when it does not already match, so an
     ///   Int64 from a JSON parser can be stored into a TNullable&lt;Integer&gt;.
+    ///   An EMPTY TValue sets the instance to null (releasing any stored value)
+    ///   rather than storing Default(T), matching FromValue&lt;T&gt;.
     /// </summary>
     class procedure SetInstanceValue(ATypeInfo: PTypeInfo; AInstance: Pointer; const AValue: TValue); static;
 
@@ -719,6 +721,17 @@ var
   LValue: TValue;
 begin
   LInfo := CheckNullable(ATypeInfo);
+
+  { An empty TValue carries nothing to store, so it means null -- the same mapping
+    the compile-time FromValue<T> already documents. This must come BEFORE the cast
+    below: TValue.Empty.TryCast into the inner type SUCCEEDS, yielding a
+    default-constructed value, so without this guard the instance would report
+    HasValue for a value that was never supplied. }
+  if AValue.IsEmpty then
+  begin
+    SetInstanceNull(ATypeInfo, AInstance);
+    Exit;
+  end;
 
   if AValue.TypeInfo = LInfo.ValueType then
     LValue := AValue

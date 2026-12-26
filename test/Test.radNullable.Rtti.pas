@@ -73,6 +73,7 @@ type
     [Test] procedure JSONToValueNamesTargetTypeAndJsonKind;
     [Test] procedure RuntimeHelpersRejectNonNullableTypes;
     [Test] procedure SetInstanceValueRejectsUncastableValue;
+    [Test] procedure SetInstanceValueMapsEmptyValueToNull;   // #17
   end;
 
 implementation
@@ -965,6 +966,40 @@ begin
     'the rejected source type must be named; got: ' + LMsg);
   Assert.IsTrue(N.IsNull, 'a rejected write must leave the nullable untouched');
 
+end;
+
+procedure TNullableRttiTests.SetInstanceValueMapsEmptyValueToNull;
+var
+  N: TNullable<Integer>;
+  S: TNullable<string>;
+  V: TValue;
+begin
+  { An empty TValue carries nothing to store, so the runtime path must land on
+    null. TValue.Empty.TryCast into the inner type SUCCEEDS with a
+    default-constructed value, so this behaviour only holds because of the
+    explicit guard -- without it the instance reports HasValue for a value never
+    supplied, which is the null-vs-value confusion the library exists to prevent. }
+  N := TNullable<Integer>.Create(42);
+  TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N, TValue.Empty);
+  Assert.IsTrue(N.IsNull, 'an empty TValue must produce null, not HasValue holding 0');
+
+  { Agreement between the two layers is the point of the fix: the compile-time
+    path already documented and implemented this mapping. }
+  Assert.IsTrue(TNullableRtti.FromValue<Integer>(TValue.Empty).IsNull,
+    'the compile-time layer maps an empty TValue to null');
+
+  { A managed T must be released, not left pinned behind the null flag (I-7). }
+  S := TNullable<string>.Create('pinned');
+  TNullableRtti.SetInstanceValue(TypeInfo(TNullable<string>), @S, TValue.Empty);
+  Assert.IsTrue(S.IsNull);
+  Assert.AreEqual('', S.ValueOrDefault,
+    'the stored value must be cleared, not just the has-value flag');
+
+  { MakeNullable's own IsEmpty guard is now redundant rather than load-bearing --
+    it must still box a null either way. }
+  V := TNullableRtti.MakeNullable(TypeInfo(TNullable<Integer>), TValue.Empty);
+  Assert.IsFalse(TNullableRtti.InstanceHasValue(TypeInfo(TNullable<Integer>), V.GetReferenceToRawData),
+    'MakeNullable must box a null for an empty TValue');
 end;
 
 initialization

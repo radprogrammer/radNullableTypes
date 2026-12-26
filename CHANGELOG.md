@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.5.42.0
+- Fix: `TNullableRtti.SetInstanceValue` now treats an empty `TValue` as null instead of storing `Default(T)` with `HasValue` set. `TValue.Empty.TryCast` into the inner type succeeds with a default-constructed value, so an RTTI-driven serializer passing an absent member straight through would turn it into a present zero (or empty string). The runtime path now matches the compile-time `FromValue<T>`, which already documented this mapping; a managed `T` is released rather than pinned behind the null flag (I-7). `MakeNullable`'s own `IsEmpty` guard is now redundant but still correct.
+[#17](https://github.com/radprogrammer/radNullableTypes/issues/17)
+
 ## v0.3.40.0
 - Add error-path tests for the `TNullableRtti` conversion contract. Every reachable failure in `ValueToJSON` / `JSONToValue` and the runtime type guards now asserts both the `ENullableConversion` class and that the message names the target type (plus the JSON kind on a mismatch), so a message regression fails the suite rather than passing silently. Also covers two encode branches that had no test -- signed `Int64` and the plain-`Double` float fallthrough -- and the `otSByte` / `otUWord` arms of the ordinal bounds table. `radNullable.Rtti.pas` line coverage 89.5% to 97.2% (the remaining 8 lines are unreachable by construction or inlined at every call site). 95 tests.
 [#16](https://github.com/radprogrammer/radNullableTypes/issues/16)
