@@ -3,6 +3,11 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.3.40.0
+- Add error-path tests for the `TNullableRtti` conversion contract. Every reachable failure in `ValueToJSON` / `JSONToValue` and the runtime type guards now asserts both the `ENullableConversion` class and that the message names the target type (plus the JSON kind on a mismatch), so a message regression fails the suite rather than passing silently. Also covers two encode branches that had no test -- signed `Int64` and the plain-`Double` float fallthrough -- and the `otSByte` / `otUWord` arms of the ordinal bounds table. `radNullable.Rtti.pas` line coverage 89.5% to 97.2% (the remaining 8 lines are unreachable by construction or inlined at every call site). 95 tests.
+[#16](https://github.com/radprogrammer/radNullableTypes/issues/16)
+- `TriStateToJSON`'s defensive `else` branch now raises `ENullableConversion` instead of a bare `Exception`, so the unit never raises a foreign exception class. Kept as a guard rather than removed, so a future fourth presence state cannot be added unnoticed.
+
 ## v0.3.38.0
 - DelphiCI automation added (Clean, Build, Test, Coverage)
 

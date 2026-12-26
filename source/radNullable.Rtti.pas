@@ -525,7 +525,11 @@ begin
         AJSON := ValueToJSON(LInfo.ValueType, LValue);
       end;
     else
-      raise Exception.Create('TNullableRtti has unhandled Presence type');
+      { Unreachable: TTriStatePresence has exactly the three states handled above.
+        Kept as a guard against a fourth state being added without updating this
+        case, and typed ENullableConversion so the unit never raises a foreign
+        exception class (the #7 error contract). }
+      raise ENullableConversion.Create('TNullableRtti has unhandled Presence type');
   end;
   Result := True;
 end;

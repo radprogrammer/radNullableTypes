@@ -574,3 +574,131 @@ Acceptance criteria:
 - [ ] Core stays dependency-light (no `System.Rtti` / `System.Variants` / `System.JSON`).
 - [ ] Compiles on the Delphi 10.4 floor; DUnitX coverage added and test count reported.
 ---
+Title: Add error-path test coverage for the radNullable.Rtti conversion contract
+Issue: #16
+Status: closed
+Labels: test
+Body:
+The `TNullableRtti` error branches have no test coverage. Ticket #7 established a
+uniform error contract for the conversion layer -- every decode failure raises
+`ENullableConversion` naming the target type and the JSON kind, rather than letting a
+raw `EInvalidCast` leak -- and not one of those paths is asserted. A regression that
+reintroduced a bare `as` cast, or changed an exception class, would pass the suite.
+
+Measured with radCodeCoverage (v0.3.38.0 run): `radNullable.Rtti.pas` is at 89.5%, and
+all 30 missed lines are error or guard branches:
+
+    JSONToValue                      14 / 67 missed
+    ValueToJSON                       5 / 26
+    CheckNullable                     1 / 5
+    CheckTriState                     1 / 5
+    TypeNameOf                        1 / 5
+    SetInstanceValue                  1 / 9
+    TriStateToJSON                    1 / 11
+    TNullableTypeInfo.IsNullable      3 / 3
+    TTriStateTypeInfo.IsTriState      3 / 3
+
+This is independent of the generic-instantiation reporting defect filed against
+radCodeCoverage; that one inflates the denominator of `radNullable.pas`, but these 30
+lines are genuinely unexercised logic in hand-written code.
+
+Scope -- add `Assert.WillRaise` coverage to `test/Test.radNullable.Rtti.pas` for:
+
+ValueToJSON
+- nil `PTypeInfo` ("Cannot encode a value with no type information")
+- an unmapped record type ("No JSON mapping for record type %s")
+- an unmapped type kind ("No JSON mapping for %s")
+
+JSONToValue
+- nil `PTypeInfo` ("Cannot decode a value with no type information")
+- nil and `TJSONNull` ("Cannot decode JSON null as a value; test for null first")
+- non-numeric text into `tkInteger` ("is not a valid integer for %s")
+- bad text into `Int64`, `UInt64`, `Currency` and `Double` (one assertion each)
+- an enum name that is not a member ("%s is not a member of %s")
+- an empty JSON string into a char type ("Cannot decode an empty JSON string as %s")
+- an unmapped record and an unmapped kind
+- a wrong JSON kind into a numeric target, e.g. `TJSONBool` into `Integer`, which must
+  surface through `NumericText` as "Cannot decode a %s as numeric %s" and NOT as
+  `EInvalidCast` (the direct #7 regression guard)
+
+Runtime layer
+- `CheckNullable` via a runtime helper given a non-nullable type, e.g.
+  `InstanceHasValue(TypeInfo(Integer), @I)` ("%s is not a TNullable<T>")
+- `CheckTriState` via `Presence(TypeInfo(Integer), @I)` ("%s is not a TTriState<T>")
+- `SetInstanceValue` with a value that cannot cast ("Cannot store a %s into %s")
+- the `TypeNameOf` nil branch, reachable by passing `TValue.Empty` to
+  `SetInstanceValue` so the message renders "<no type info>"
+
+Implementation notes:
+- Assert on message CONTENT, not just the exception class, wherever the contract
+  promises the target type or the JSON kind is named. Asserting only
+  `ENullableConversion` would let a message regression through, and the named
+  type/kind is the part #7 actually specified.
+- Two items in the table above are likely NOT test-reachable and should not be
+  chased:
+  - `TNullableTypeInfo.IsNullable` / `TTriStateTypeInfo.IsTriState` (3 lines each) are
+    `inline` record accessors; calls through `TNullableRtti.IsNullable` are inlined, so
+    the standalone bodies may never register as executed. Treat as a measurement
+    artifact.
+  - `TriStateToJSON`'s missed line is its `else raise Exception.Create('TNullableRtti
+    has unhandled Presence type')`. `TTriStatePresence` has exactly three values and all
+    three are handled, so the branch is unreachable by construction. Note also that it
+    raises a bare `Exception`, which is the one place in the unit that breaks the
+    `ENullableConversion` contract -- decide whether to drop the branch or retype it.
+
+Acceptance criteria:
+- [ ] Every reachable error path listed above has a covering test
+- [ ] Message content asserted (target type / JSON kind) where the contract names it
+- [ ] A wrong-JSON-kind decode raises `ENullableConversion`, never `EInvalidCast`
+- [ ] `radNullable.Rtti.pas` line coverage reaches >= 98%, with the inlined accessors
+      and the unreachable `else` branch the only accepted remainder
+- [ ] Decision recorded on the bare `Exception` in `TriStateToJSON` (dropped or retyped)
+- [ ] Suite builds and passes headless with the `CI` define; test count reported in the
+      commit message
+---
+Title: SetInstanceValue turns an empty TValue into HasValue=True holding Default(T), where the compile-time path maps it to null
+Issue: #17
+Labels: bug
+Body:
+Discovered while implementing the error-path tests for the #7 conversion contract.
+
+`TNullableRtti.SetInstanceValue(ATypeInfo, AInstance, TValue.Empty)` neither raises
+nor produces a null. `TValue.Empty.TryCast(ValueType, LValue)` SUCCEEDS, yielding a
+default-constructed value, so the instance ends up with `FValue = Default(T)` and
+`FHasValue = True` -- a nullable reporting HasValue for a value never supplied.
+
+This disagrees with both sibling paths:
+
+- `FromValue<T>(TValue.Empty)` returns a null nullable, and its doc comment says so
+  ("An empty TValue produces a null nullable").
+- `MakeNullable` guards with `if not AValue.IsEmpty then SetInstanceValue(...)`, so
+  the boxing helper already treats empty as "leave it null". That guard exists
+  because SetInstanceValue would otherwise do the wrong thing -- but it sits at the
+  caller instead of in the helper, so every other caller inherits the hazard.
+
+Impact: an RTTI-driven serializer that reads a member into a TValue and hands it
+straight to SetInstanceValue converts an absent value into a present zero (or empty
+string) -- exactly the null-vs-value confusion this library exists to prevent.
+Found by test; no known consumer breakage today.
+
+Options:
+
+1. Treat empty as null -- `if AValue.IsEmpty then begin SetInstanceNull(...); Exit;
+   end`. Matches `FromValue<T>` and makes MakeNullable's caller-side guard
+   redundant. RECOMMENDED: it makes the runtime layer agree with the compile-time
+   layer, which is the contract a serializer author would assume.
+
+2. Reject empty -- raise `ENullableConversion` naming the value as having no type
+   info. Stricter, and it would make the `TypeNameOf` nil branch reachable, but it
+   makes MakeNullable's guard load-bearing and breaks any caller depending on
+   today's silent behavior.
+
+Whichever is chosen, document it on SetInstanceValue next to the existing note about
+cross-type casting.
+
+Acceptance criteria:
+- [ ] SetInstanceValue's handling of an empty TValue is explicit and documented
+- [ ] Behavior agrees with `FromValue<T>(TValue.Empty)`, or the divergence is
+      documented with its reason
+- [ ] A test asserts the chosen behavior directly against SetInstanceValue
+- [ ] MakeNullable still boxes a null for an empty TValue (regression guard)

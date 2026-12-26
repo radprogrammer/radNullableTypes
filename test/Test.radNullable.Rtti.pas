@@ -44,6 +44,7 @@ type
     [Test] procedure JsonDecodeToleratesQuotedNumerics;  // #7
     [Test] procedure JsonDecodeKindMismatchRaisesCleanly; // #7
     [Test] procedure JsonRoundTripUInt64AboveDoublePrecision;
+    [Test] procedure JsonRoundTripSignedInt64AndDouble;
     [Test] procedure JsonRoundTripDateTime;
     [Test] procedure JsonRoundTripDate;
     [Test] procedure JsonRoundTripTime;
@@ -57,6 +58,21 @@ type
 
     // I-11 : caching returns consistent, stable field references
     [Test] procedure InspectCachesFieldReferences;
+
+    { Error contract (#7). Every documented failure path must raise
+      ENullableConversion -- never a raw EInvalidCast -- and must name the target
+      type (and, on a kind mismatch, the JSON kind) in the message. The message
+      content is asserted, not just the exception class: the named type/kind is
+      the part #7 actually specified, so a class-only assertion would let a
+      message regression through. }
+    [Test] procedure ValueToJSONRejectsUnmappedTypes;
+    [Test] procedure JSONToValueRejectsNullAndMissingTypeInfo;
+    [Test] procedure JSONToValueRejectsMalformedNumerics;
+    [Test] procedure JSONToValueRejectsBadEnumAndEmptyChar;
+    [Test] procedure JSONToValueRejectsUnmappedTypes;
+    [Test] procedure JSONToValueNamesTargetTypeAndJsonKind;
+    [Test] procedure RuntimeHelpersRejectNonNullableTypes;
+    [Test] procedure SetInstanceValueRejectsUncastableValue;
   end;
 
 implementation
@@ -80,6 +96,34 @@ type
   end;
 
   TRttiColor = (rcRed, rcGreen, rcBlue);
+
+  { A kind the scalar mapper deliberately does not handle (tkSet), used to reach
+    the "No JSON mapping for %s" fallthrough in both directions. }
+  TRttiColors = set of TRttiColor;
+
+{ Captures the message of an expected ENullableConversion.
+
+  Assert.WillRaise only proves the exception CLASS, and DUnitX's
+  WillRaiseWithMessage compares the whole message exactly, which would bind these
+  tests to punctuation. The error contract is about the message naming the target
+  type and JSON kind, so capture the text and assert on substrings. A different
+  exception class fails loudly with its own class and message, which is what makes
+  an EInvalidCast regression visible rather than silently "an exception". }
+function CaptureConversionError(const AProc: TProc): string;
+begin
+  try
+    AProc();
+  except
+    on E: Exception do
+    begin
+      Assert.IsTrue(E is ENullableConversion,
+        'expected ENullableConversion but got ' + E.ClassName + ': ' + E.Message);
+      Exit(E.Message);
+    end;
+  end;
+  Assert.Fail('expected ENullableConversion but no exception was raised');
+  Result := '';
+end;
 
 { TNullableRttiTests }
 
@@ -305,6 +349,35 @@ begin
     LNum.Free;
   end;
 
+  // Every OrdType arm of the bounds table must be exercised, or an arm could
+  // carry the wrong limits unnoticed: otSByte and otUWord round out the set
+  // alongside the Byte / SmallInt / Integer / Cardinal cases below.
+  LNum := TJSONNumber.Create(-100);
+  try
+    Assert.AreEqual(-100, TNullableRtti.JSONToValue(TypeInfo(ShortInt), LNum).AsInteger);
+  finally
+    LNum.Free;
+  end;
+
+  LNum := TJSONNumber.Create(200);
+  try
+    Assert.WillRaise(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(ShortInt), LNum);
+      end,
+      ENullableConversion, 'out-of-range ShortInt must raise, not truncate');
+  finally
+    LNum.Free;
+  end;
+
+  LNum := TJSONNumber.Create(60000);
+  try
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Word), LNum).AsOrdinal = 60000);
+  finally
+    LNum.Free;
+  end;
+
   // In-range values for the sub-Integer subtypes still decode.
   LNum := TJSONNumber.Create(200);
   try
@@ -440,6 +513,31 @@ begin
     Assert.AreEqual('18446744073709551615', (J as TJSONNumber).Value,
       'UInt64 must serialise via decimal text, not a lossy Double');
     Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(UInt64), J).AsUInt64 = LU);
+  finally
+    J.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonRoundTripSignedInt64AndDouble;
+var
+  J: TJSONValue;
+begin
+  { The UInt64 test above only drives the unsigned tkInt64 branch, and the Double
+    cases elsewhere only drive the DECODE side. These two cover the remaining
+    ValueToJSON arms: signed tkInt64, and the tkFloat fallthrough for a plain
+    float type (everything that is not TDateTime / TDate / TTime / Currency). }
+  J := TNullableRtti.ValueToJSON(TypeInfo(Int64), TValue.From<Int64>(Low(Int64)));
+  try
+    Assert.AreEqual('-9223372036854775808', (J as TJSONNumber).Value);
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Int64), J).AsInt64 = Low(Int64));
+  finally
+    J.Free;
+  end;
+
+  J := TNullableRtti.ValueToJSON(TypeInfo(Double), TValue.From<Double>(1.5));
+  try
+    Assert.AreEqual(Extended(1.5), Extended((J as TJSONNumber).AsDouble), 1E-9);
+    Assert.AreEqual(Extended(1.5), Extended(TNullableRtti.JSONToValue(TypeInfo(Double), J).AsExtended), 1E-9);
   finally
     J.Free;
   end;
@@ -634,6 +732,239 @@ begin
     these stay valid (I-11). }
   Assert.IsTrue(LInfo1.ValueField = LInfo2.ValueField);
   Assert.IsTrue(LInfo1.HasValueField = LInfo2.HasValueField);
+end;
+
+procedure TNullableRttiTests.ValueToJSONRejectsUnmappedTypes;
+var
+  LMsg: string;
+  LLookAlike: TLookAlikeNullable;
+begin
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ValueToJSON(nil, TValue.From<Integer>(1)).Free;
+    end);
+  Assert.IsTrue(LMsg.Contains('no type information'), 'got: ' + LMsg);
+
+  LLookAlike := Default(TLookAlikeNullable);
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ValueToJSON(TypeInfo(TLookAlikeNullable),
+        TValue.From<TLookAlikeNullable>(LLookAlike)).Free;
+    end);
+  Assert.IsTrue(LMsg.Contains('TLookAlikeNullable'),
+    'an unmapped record must be named in the message; got: ' + LMsg);
+
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ValueToJSON(TypeInfo(TRttiColors),
+        TValue.From<TRttiColors>([rcRed])).Free;
+    end);
+  Assert.IsTrue(LMsg.Contains('TRttiColors'),
+    'an unmapped kind must be named in the message; got: ' + LMsg);
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsNullAndMissingTypeInfo;
+var
+  LMsg: string;
+  LNum: TJSONNumber;
+  LNull: TJSONNull;
+begin
+  LNum := TJSONNumber.Create(1);
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(nil, LNum);
+      end);
+    Assert.IsTrue(LMsg.Contains('no type information'), 'got: ' + LMsg);
+  finally
+    LNum.Free;
+  end;
+
+  { nil and TJSONNull are the caller's cue to test for null first -- the decoder
+    must say so rather than producing a default value. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.JSONToValue(TypeInfo(Integer), nil);
+    end);
+  Assert.IsTrue(LMsg.Contains('test for null first'), 'got: ' + LMsg);
+
+  LNull := TJSONNull.Create;
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Integer), LNull);
+      end);
+    Assert.IsTrue(LMsg.Contains('test for null first'), 'got: ' + LMsg);
+  finally
+    LNull.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsMalformedNumerics;
+var
+  LStr: TJSONString;
+
+  function MsgFor(ATypeInfo: PTypeInfo): string;
+  begin
+    Result := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(ATypeInfo, LStr);
+      end);
+  end;
+
+begin
+  { Quoted numerics are accepted (#7), so the text still has to parse. Each
+    numeric branch has its own parse guard and its own message. }
+  LStr := TJSONString.Create('not-a-number');
+  try
+    Assert.IsTrue(MsgFor(TypeInfo(Integer)).Contains('Integer'), 'tkInteger parse failure must name the target type');
+    Assert.IsTrue(MsgFor(TypeInfo(Int64)).Contains('Int64'), 'Int64 parse failure must name the target type');
+    Assert.IsTrue(MsgFor(TypeInfo(UInt64)).Contains('UInt64'), 'UInt64 parse failure must name the target type');
+    Assert.IsTrue(MsgFor(TypeInfo(Currency)).Contains('Currency'), 'Currency parse failure must name the target type');
+    Assert.IsTrue(MsgFor(TypeInfo(Double)).Contains('Double'), 'Double parse failure must name the target type');
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsBadEnumAndEmptyChar;
+var
+  LMsg: string;
+  LStr: TJSONString;
+begin
+  LStr := TJSONString.Create('rcPurple');
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TRttiColor), LStr);
+      end);
+    Assert.IsTrue(LMsg.Contains('rcPurple') and LMsg.Contains('TRttiColor'),
+      'an unknown enum member must name both the value and the enum; got: ' + LMsg);
+  finally
+    LStr.Free;
+  end;
+
+  LStr := TJSONString.Create('');
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Char), LStr);
+      end);
+    Assert.IsTrue(LMsg.Contains('empty'),
+      'an empty string cannot yield a character; got: ' + LMsg);
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsUnmappedTypes;
+var
+  LMsg: string;
+  LStr: TJSONString;
+begin
+  LStr := TJSONString.Create('anything');
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TLookAlikeNullable), LStr);
+      end);
+    Assert.IsTrue(LMsg.Contains('TLookAlikeNullable'), 'got: ' + LMsg);
+
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(TRttiColors), LStr);
+      end);
+    Assert.IsTrue(LMsg.Contains('TRttiColors'), 'got: ' + LMsg);
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JSONToValueNamesTargetTypeAndJsonKind;
+var
+  LMsg: string;
+  LBool: TJSONBool;
+begin
+  { The NumericText guard is the one #7 was filed for: a hard "as TJSONNumber"
+    cast here used to leak EInvalidCast. The message must identify BOTH the JSON
+    kind that arrived and the Delphi type it could not become. }
+  LBool := TJSONBool.Create(True);
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Integer), LBool);
+      end);
+    Assert.IsTrue(LMsg.Contains('Integer'), 'the target type must be named; got: ' + LMsg);
+    Assert.IsTrue(LMsg.Contains('TJSON'), 'the JSON kind must be named; got: ' + LMsg);
+  finally
+    LBool.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.RuntimeHelpersRejectNonNullableTypes;
+var
+  LMsg: string;
+  LInt: Integer;
+begin
+  { Both guards run before the instance pointer is touched, so handing them a
+    plain Integer is safe. }
+  LInt := 0;
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.InstanceHasValue(TypeInfo(Integer), @LInt);
+    end);
+  Assert.IsTrue(LMsg.Contains('TNullable'),
+    'the nullable guard must say what was expected; got: ' + LMsg);
+
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.Presence(TypeInfo(Integer), @LInt);
+    end);
+  Assert.IsTrue(LMsg.Contains('TTriState'),
+    'the tri-state guard must say what was expected; got: ' + LMsg);
+
+  { A nil PTypeInfo is the one input whose name cannot be read, so the guard has
+    to render it rather than dereference it while building the message. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.InstanceHasValue(nil, @LInt);
+    end);
+  Assert.IsTrue(LMsg.Contains('no type info'),
+    'a nil type must render as such, not crash the message; got: ' + LMsg);
+end;
+
+procedure TNullableRttiTests.SetInstanceValueRejectsUncastableValue;
+var
+  LMsg: string;
+  N: TNullable<Integer>;
+  LLookAlike: TLookAlikeNullable;
+begin
+  LLookAlike := Default(TLookAlikeNullable);
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N,
+        TValue.From<TLookAlikeNullable>(LLookAlike));
+    end);
+  Assert.IsTrue(LMsg.Contains('TLookAlikeNullable'),
+    'the rejected source type must be named; got: ' + LMsg);
+  Assert.IsTrue(N.IsNull, 'a rejected write must leave the nullable untouched');
+
 end;
 
 initialization
