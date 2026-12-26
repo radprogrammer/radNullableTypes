@@ -63,6 +63,7 @@
           "execute": "test/Win64/Debug/radNullable.Tests.exe",
           "mapFile": "test/Win64/Debug/radNullable.Tests.map",
           "sourceDir": ["/source"],
+          "units": ["radNullable", "radNullable.Rtti", "radNullable.Info"],
           "outputDir": "assets/coverage",
           "arguments": ["-b", "-cm:Quiet"],
           "badge": "assets/coverage/coverage-badge.svg"

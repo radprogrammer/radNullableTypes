@@ -703,3 +703,101 @@ Acceptance criteria:
       documented with its reason
 - [ ] A test asserts the chosen behavior directly against SetInstanceValue
 - [ ] MakeNullable still boxes a null for an empty TValue (regression guard)
+---
+Title: Close the remaining reachable coverage gaps in radNullable.pas and exercise every declared alias
+Issue: #18
+Status: closed
+Labels: test
+Body:
+Two separate gaps, found by reading the per-instantiation coverage detail rather
+than the headline percentage.
+
+Context -- what the headline number actually measures:
+
+The reported figure is 69.3 percent (566/817), but that is not a library figure.
+Since `sourceDir` was narrowed to `/source`, the test fixtures' own lines are
+skipped, so the units still listed as `Test.*.pas` contain ONLY generic
+instantiations attributed to them -- chiefly the `TNullable<ICounted>` and
+`TNullable<ITriCounted>` refcount helpers, which exist to prove I-7 on a managed
+`T` and legitimately touch only a few members:
+
+    Test.radNullable.TriState.pas   21.0 percent   132 missed
+    Test.radNullable.Core.pas       13.9 percent   105 missed
+    Test.radNullable.Comparers.pas  66.7 percent     1 missed
+
+Those 238 lines are 95 percent of all 251 missed lines, and none of them are
+library code. Measuring the library alone gives 460/473 = 97.3 percent:
+
+    radNullable.pas       178 / 183   97.3 percent
+    radNullable.Rtti.pas  281 / 289   97.2 percent
+    radNullable.Info.pas    1 /   1  100.0 percent
+
+The 8 missed lines in radNullable.Rtti.pas are the accepted-unreachable set
+recorded on #16 (the OrdType default arm, the Presence else, and two inline
+record accessors). So the only reachable library gap is 5 lines, below.
+
+Gap 1 -- four reachable lines in radNullable.pas (worth fixing):
+
+Aggregating per-method coverage across all instantiations (a line counts as
+covered if ANY instantiation hit it) isolates exactly where the union falls short:
+
+    TNullable.op_Inequality    best 12 / 15   -- 3 lines
+    TNullable.ValueOrDefault   best  9 / 10   -- 1 line
+    TNullable.TypeName         best  5 /  6   -- 1 line
+
+- `op_Inequality`: the suite exercises `N <> 5`, `6 <> N`, `N <> NullValue` and
+  `NullValue <> N`, but never `A <> B` with a nullable on BOTH sides. That is one
+  of the five overloads invariant I-4 requires to stay symmetric ("the full set
+  must stay symmetric; do not drop a side"), so an untested member of that set is
+  an invariant-coverage gap, not just a missing line.
+- `ValueOrDefault`: the parameterless overload is asserted only on a NULL
+  nullable; its value-returning branch never runs. The arg-taking overload is
+  asserted both ways. So `LValue.ValueOrDefault` (no argument, has a value) is the
+  one uncovered path.
+- `TypeName`: the remaining line is the `Result := 'T'` fallback for a `T` whose
+  `TypeInfo(T)` is nil. Every declared alias has RTTI, so reaching this needs a
+  contrived type parameter. Treat as not worth chasing and record it as accepted,
+  the way #16's remainder was.
+
+Gap 2 -- the declared aliases have never executed (correctness, not percentage):
+
+8 of 11 `TNullable<X>` and 9 of 11 `TTriState<X>` instantiations report 0 of 117
+and 0 of 39 lines -- `Boolean`, `Currency`, `Double`, `Int64`, `Single`,
+`TDateTime`, `TGUID`, `TTime` have never run a single line. They are declared
+public API (`TNullableGuid`, `TTriStateCurrency`, ...) and nothing proves they
+even work.
+
+Note this is now INVISIBLE to the coverage percentage. Before the generic
+double-counting fix each untouched instantiation inflated the denominator; now
+that totals are deduped per source line, an alias that never runs costs nothing
+in the headline. The metric can no longer detect this class of gap, which is
+precisely why it needs a test rather than a number.
+
+In Delphi each closed instantiation is separately generated code, so this is a
+real guarantee and not a box-ticking exercise: `TGUID` has no relational
+operators, and `CompareTo` only compiles for it because `TComparer<T>.Default`
+falls back to a binary compare.
+
+Suggested approach: one generic helper per type, called once per alias, rather
+than 22 hand-written fixtures -- e.g. `ExerciseNullable<T>(const ASample, AOther:
+T)` running the full contract (Initialize reads null, implicit lift, NullValue
+assignment, TryGetValue, both ValueOrDefault overloads, Equals both overloads,
+CompareTo ordering, GetHashCode, explicit unwrap raising when null, every
+comparison operator shape, Clear) and `ExerciseTriState<T>` for the Unset / Null /
+Value transitions. A DUnitX test method cannot itself be generic, but it can call
+a generic helper.
+
+Acceptance criteria:
+- [ ] A nullable-vs-nullable `<>` comparison is asserted, completing the I-4
+      symmetric operator set
+- [ ] The parameterless `ValueOrDefault` is asserted on a nullable that HOLDS a
+      value
+- [ ] radNullable.pas reaches 182 of 183 lines, with only the `TypeName` no-RTTI
+      fallback remaining, and that remainder recorded as accepted
+- [ ] Every declared `TNullable*` and `TTriState*` alias executes the core
+      contract at least once, including `TGUID` and `Currency`
+- [ ] Decision recorded on whether the published badge measures the library only
+      (97.3 percent today) or keeps including test-helper instantiations
+      (69.3 percent today), since it is headed for a public README
+- [ ] Suite builds and passes headless with the `CI` define; test count reported
+      in the commit message

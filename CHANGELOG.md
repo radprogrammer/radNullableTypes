@@ -3,6 +3,12 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.5.43.0
+- Add `Test.radNullable.Aliases` -- every declared `TNullable*` and `TTriState*` alias now walks its full contract, so all 22 scalar instantiations are exercised rather than merely declared (`TGUID`, `Currency`, `Single`, `TDateTime` and friends had never executed a line). In Delphi each closed instantiation is separately generated code, so this is a real per-type guarantee.
+- Close the last reachable gaps in `radNullable.pas` (99.5%): the nullable-vs-nullable `<>` operator, which was the one shape of the I-4 symmetric set never asserted, and the parameterless `ValueOrDefault` on a nullable that holds a value. The single remaining line is `TypeName`'s fallback for a `T` with no RTTI.
+- The coverage badge now measures the three shipped units rather than everything the MAP resolves, so it reports the library (98.1%) instead of being dominated by test-helper generic instantiations that are not library code.
+[#18](https://github.com/radprogrammer/radNullableTypes/issues/18)
+
 ## v0.5.42.0
 - Fix: `TNullableRtti.SetInstanceValue` now treats an empty `TValue` as null instead of storing `Default(T)` with `HasValue` set. `TValue.Empty.TryCast` into the inner type succeeds with a default-constructed value, so an RTTI-driven serializer passing an absent member straight through would turn it into a present zero (or empty string). The runtime path now matches the compile-time `FromValue<T>`, which already documented this mapping; a managed `T` is released rather than pinned behind the null flag (I-7). `MakeNullable`'s own `IsEmpty` guard is now redundant but still correct.
 [#17](https://github.com/radprogrammer/radNullableTypes/issues/17)

@@ -214,6 +214,9 @@ begin
   Assert.AreEqual(0, LNull.ValueOrDefault);
   Assert.AreEqual(99, LNull.ValueOrDefault(99));
   Assert.AreEqual(5, LValue.ValueOrDefault(99));
+  { The parameterless overload must also return the VALUE when one is present --
+    its has-value branch is a separate path from the arg-taking overload's. }
+  Assert.AreEqual(5, LValue.ValueOrDefault);
 end;
 
 procedure TNullableCoreTests.ImplicitFromValueLifts;
@@ -333,6 +336,11 @@ begin
   Assert.IsFalse(N <> 5);
   Assert.IsTrue(N <> 6);
   Assert.IsTrue(6 <> N);
+  { The TNullable-vs-TNullable inequality completes the symmetric set I-4
+    requires. Every other shape was asserted above; this one was the gap. }
+  Assert.IsFalse(N <> TNullable<Integer>.Create(5), 'TNullable <> TNullable (equal)');
+  Assert.IsTrue(N <> TNullable<Integer>.Create(6), 'TNullable <> TNullable (unequal)');
+  Assert.IsTrue(N <> TNullable<Integer>.Null, 'TNullable <> TNullable (null side)');
 end;
 
 procedure TNullableCoreTests.NullValueSentinelOperators;
