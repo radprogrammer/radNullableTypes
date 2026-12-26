@@ -290,7 +290,7 @@ directive, or anything in the runtime RTTI layer.
 
 ## Tests
 
-A DUnitX suite with 80+ tests lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`
+A DUnitX suite with 90+ tests lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`
 define when building headless so the TestInsight runner is not activated:
 
 ```
@@ -301,10 +301,7 @@ define when building headless so the TestInsight runner is not activated:
 
 <div align="center">
 <a href="https://www.embarcadero.com/products/delphi" target="_blank">
-  <img src="https://www.embarcadero.com/images/logos/delphi-logo-128.webp"
-       alt="Modern Delphi Logo"
-       width="64" />
+  <img src="https://img.shields.io/badge/Built_for-Delphi_10.4%2B-E62431?style=for-the-badge"
+       alt="Built for Delphi 10.4 and later" />
 </a>
-<br/>
-
 </div>
