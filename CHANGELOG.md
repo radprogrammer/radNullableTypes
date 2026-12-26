@@ -3,6 +3,9 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.3.38.0
+- DelphiCI automation added (Clean, Build, Test, Coverage)
+
 ## v0.2.37.0
 - Housekeeping ahead of a possible release; no API or runtime behavior change.
 

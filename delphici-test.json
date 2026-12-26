@@ -1,0 +1,73 @@
+{
+  "root": "./",
+  "defaults": {
+    "coverage": {
+      "engine": "radCodeCoverage",
+      "enginePath": "radCodeCoverage.x64.exe",
+      "formats!": ["md","covdb"]
+    }
+  },
+  "pipeline": [
+    {
+      "action": "Clean",
+      "level": "Deep",
+      "outputLevel": "Quiet",
+      "includeFilePattern": [
+        "*.res"
+      ],
+      "jobs": [
+        {
+          "name": "Repo clean"
+        }
+      ]
+    },
+    {
+      "action": "Build",
+      "engine": "MSBuild",
+      "toolchain": {
+        "version": "Latest"
+      },
+      "platform": "Win64",
+      "configuration": "Debug",
+      "verbosity": "minimal",
+      "jobs": [
+        {
+          "name": "Tests",
+          "projectFile": "test/radNullable.Tests.dproj",
+          "defines": [
+            "CI"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "Run",
+      "timeoutSeconds": 120,
+      "jobs": [
+        {
+          "name": "Tests",
+          "execute": "./test/Win64/Debug/radNullable.Tests.exe",
+          "arguments": [
+            "-b",
+            "-l:Warning",
+            "-cm:Quiet"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "Coverage",
+      "jobs": [
+        {
+          "name": "Test Coverage",
+          "execute": "test/Win64/Debug/radNullable.Tests.exe",
+          "mapFile": "test/Win64/Debug/radNullable.Tests.map",
+          "sourceDir": ["/source", "/test"],
+          "outputDir": "assets/coverage",
+          "arguments": ["-b", "-cm:Quiet"],
+          "badge": "assets/coverage/coverage-badge.svg"
+        }
+      ]
+    }
+  ]
+}
