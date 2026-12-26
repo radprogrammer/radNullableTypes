@@ -4,6 +4,7 @@
 
 ---
 [![Delphi](https://img.shields.io/badge/delphi-red)](https://www.embarcadero.com/products/delphi)
+[![Coverage](assets/coverage/coverage-badge.svg)](assets/coverage/CodeCoverage_Summary.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![RAD Programmer](https://img.shields.io/badge/org-radprogrammer-red)](https://github.com/radprogrammer)
 
