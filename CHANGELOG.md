@@ -3,6 +3,16 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.2.37.0
+- Housekeeping ahead of a possible release; no API or runtime behavior change.
+
+## v0.1.24.0 - v0.1.36.0
+- Lighter interface sections: `System.TypInfo` moved into the implementation of `radNullable.pas`, and `System.SysUtils` / `System.DateUtils` into that of `radNullable.Rtti.pas`. The core's interface now pulls only `System.SysUtils` and `System.Generics.Defaults`.
+- The demo ships as `projects/NullableDemo/NullableDemo.dpr` alone; the committed `radNullable.Projects.groupproj` was removed (the IDE generates a `.dproj` locally).
+- Test project: all six DUnitX fixtures are now listed in `radNullable.Tests.dproj`. Previously only the smoke fixture was, so the rest compiled solely via the `.dpr` uses clause.
+- MIT license headers added to both source units, and the `LICENSE` copyright holder now matches them.
+- Added brand assets under `assets/brand/` with a README logo and badges. Source files are UTF-8 without BOM and ASCII throughout.
+
 ## v0.1.23.0
 - Add ready-made comparers for nullables: cached singleton accessors `TNullableComparer<T>.DefaultEquality` / `DefaultOrdering` (the .NET `EqualityComparer<T?>.Default` parity), plus a named equality-comparer set mirroring the scalar aliases (`NullableStringComparer` ... `NullableGuidComparer`). Pass one straight to a `TDictionary` / sorted collection instead of writing `TNullableComparer<T>.Create` at the call site. Delegates to the existing comparer (invariant I-8); no new semantics. Verified on the Delphi 10.4 floor.
 [#15](https://github.com/radprogrammer/radNullableTypes/issues/15)
