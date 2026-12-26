@@ -3,6 +3,11 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.51.0
+- Add `tools/tag-release.ps1`, the release-build gate, ahead of 1.0. It validates twelve preconditions before anything is created or pushed, then makes a signed annotated tag, pushes it, and creates the GitHub release with the matching CHANGELOG section as the body. Supports `-WhatIf`.
+- The gate is what makes it a release *build*: the tag is refused unless the full `delphici-test.json` pipeline passes (clean, build, test, coverage), the committed coverage badge matches that fresh run, and the demo still compiles on every supported Delphi version -- 10.4 Sydney (the I-1 floor), 11 Alexandria and 12 Athens via the portable toolchains, with 13 Florence covered by the pipeline itself.
+[#20](https://github.com/radprogrammer/radNullableTypes/issues/20)
+
 ## v0.7.49.0
 - Issue templates added
 

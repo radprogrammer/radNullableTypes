@@ -886,3 +886,110 @@ Acceptance criteria:
       tests still pass untouched
 - [ ] Suite builds and passes headless with the `CI` define; test count reported in
       the commit message
+---
+Title: Add tools/tag-release.ps1 and a release process ahead of 1.0
+Issue: #20
+Status: closed
+Labels: enhancement
+Body:
+There are currently zero tags and zero GitHub releases. A consumer has nothing to
+pin, nothing to download, and no way to state which version they are on except
+reading the `Version` constant out of `source/radNullable.Info.pas`. With 1.0
+approaching and the repository possibly going public, that is the biggest remaining
+gap for the audience this library actually has (consumers -- pull requests are not
+accepted, see CONTRIBUTING.md).
+
+Model it on `C:\code\delphi-inspect\tools\tag-release.ps1`, which is the house
+pattern: validate every precondition BEFORE touching git, then create a signed
+annotated tag and push it. Carry over its structure -- `SupportsShouldProcess` so
+`-WhatIf` dry-runs, the `Write-Step` / `Write-Ok` / `Fail` / `Invoke-Git` helpers,
+`Set-StrictMode -Version Latest`, `$ErrorActionPreference = 'Stop'`, the
+PSScriptAnalyzer suppressions with justifications, and the partial-failure recovery
+block that tells you exactly how to clean up a local tag whose push failed.
+
+Preconditions to carry over as-is:
+
+    - git is available on PATH
+    - inside a git repository
+    - current branch matches origin's default branch (with -SkipBranchCheck override)
+    - working tree is clean
+    - origin remote exists
+    - fetch --tags first, so the local tag list is current
+    - HEAD is not ahead of, behind, or diverged from origin/<default>
+    - the tag does not already exist locally or on origin
+
+Signed tags work here: `user.signingkey` is set, `commit.gpgsign` is true, and recent
+commits verify as `G`. Keep `git tag -s` rather than downgrading to `-a`.
+
+Adaptations this repo needs -- do NOT copy the reference verbatim:
+
+1. Version source. The reference reads `$ToolVersion = '...'` from a .ps1. Here it is
+   a Pascal constant, `Version = '0.6.48.0';` in `source/radNullable.Info.pas`. The
+   existing pre-commit hook already greps it with
+   `(?m)^\s*Version\s*=\s*'([^']+)';` -- reuse that pattern so there is one spelling
+   of it in the repo.
+
+2. Version FORMAT is an open decision and blocks the `ValidatePattern`. The reference
+   enforces 3-part semver (`^[0-9]+\.[0-9]+\.[0-9]+$`). Info.pas carries a 4-part
+   WinVer value, and the minor has been moved by hand several times while the third
+   part runs as a continuous hook-driven counter, so `0.6.48.0` does not decompose
+   into anything a consumer can reason about. Decide before writing the script:
+   does the public tag become `v1.0.0` (3-part, with Info.pas keeping its own 4-part
+   build number), or does the tag carry all four parts? This choice determines both
+   the validation pattern and how the script compares the argument to Info.pas.
+
+3. The pre-commit hook interacts badly with the usual "prepare a release commit"
+   flow. `tools/hooks/pre-commit` runs Invoke-DelphiIncVer on every commit, so you
+   cannot author a commit that pins the version -- the hook bumps it again as that
+   very commit is made. The tag therefore has to match whatever HEAD ENDED UP with,
+   not a value a human chose beforehand. Keep `-Version` as a mandatory argument
+   anyway (it forces deliberate intent and catches typos), but validate it against
+   Info.pas at HEAD and fail with a message that explains this, rather than telling
+   the user to "update the constant and commit" the way the reference does -- that
+   advice is actively wrong here.
+
+4. CHANGELOG heading format differs. The reference matches `## [1.0.0]`; this repo
+   writes `## v0.6.48.0`. Match the local convention, and note the repo has shipped
+   headings that were one version behind the binary, so this check has real value.
+
+5. There is no GitHub Actions workflow and none is planned -- GitHub runners have no
+   Delphi toolchain, which is why `delphici-test.json` runs locally instead. So the
+   second half of the reference's flow has no home: delphi-inspect pushes a tag and
+   `.github/workflows/release.yml` then re-runs tests, extracts release notes and
+   calls `gh release create`. Here the script must do that itself, locally:
+   extract the `## vX...` section for this version out of CHANGELOG.md as the release
+   body and call `gh release create` directly. There is no binary artifact to attach;
+   a source-only Delphi library releases the tag and the notes.
+
+6. Gate the tag on a green build. This is the most valuable addition over the
+   reference and the whole reason to call it "release builds": run
+   `invoke-delphici -ConfigFile delphici-test.json` (clean, build, test, coverage) and
+   refuse to tag unless it succeeds. A release that cannot be built from its own tag
+   is worse than no release.
+
+Worth considering while in there (decide, do not silently skip):
+
+    - Gate on the Delphi 10.4 floor compiling too. I-1 is a hard guarantee and nearly
+      every CHANGELOG entry claims it was verified; a release is the moment that claim
+      becomes load-bearing. Needs the older-version toolchain, so it may warrant
+      being opt-in via a switch rather than mandatory.
+    - Assert the committed coverage artifacts under `assets/coverage/` match the run
+      just performed. They are tracked, and the README badge points at them, so a
+      stale badge would ship with the release.
+    - Whether the first public tag should be `v1.0.0` or a `v0.x` pre-release marked
+      as a prerelease on GitHub, given the README still carries no stability note.
+
+Acceptance criteria:
+- [ ] `tools/tag-release.ps1` exists, supports `-WhatIf`, and validates every
+      precondition before touching git
+- [ ] Version format decision recorded, and the `ValidatePattern` plus the Info.pas
+      comparison both implement it
+- [ ] The Info.pas mismatch message explains the pre-commit-hook interaction instead
+      of giving the reference's "update and commit" advice
+- [ ] CHANGELOG entry for the version is required, matching this repo's `## vX` form
+- [ ] The build/test/coverage pipeline must pass before a tag is created
+- [ ] Creates a signed annotated tag, pushes it, then creates the GitHub release with
+      the CHANGELOG section as the body
+- [ ] Partial-failure path prints concrete cleanup commands, as the reference does
+- [ ] Dry-run verified with `-WhatIf`, and the precondition failures verified by
+      deliberately breaking each one -- a check only ever seen to pass is not a check

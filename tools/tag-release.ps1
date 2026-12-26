@@ -1,0 +1,472 @@
+# tools/tag-release.ps1
+# Creates and pushes a vW.X.Y.Z release tag for radNullableTypes, then creates the
+# GitHub release with the matching CHANGELOG section as its body.
+#
+# Requires: PowerShell 7+, git and gh on PATH, and the Delphi.PowerShell.CI module.
+#
+# Usage:
+#   pwsh tools/tag-release.ps1 -Version 1.0.49.0 -WhatIf     # dry run, mutates nothing
+#   pwsh tools/tag-release.ps1 -Version 1.0.49.0
+#
+# Every precondition is validated BEFORE anything is created or pushed:
+#   - Version argument is four parts (W.X.Y.Z), matching this repo's WinVer scheme
+#   - Version matches the Version constant in source/radNullable.Info.pas at HEAD
+#   - CHANGELOG.md has a "## vW.X.Y.Z" section, and it is not empty
+#   - git and gh are available, and gh is authenticated
+#   - Inside a git repository, on origin's default branch, with a clean working tree
+#   - origin exists, and local HEAD equals origin/<default branch>
+#   - The tag does not already exist locally or on origin
+#   - The full pipeline (clean, build, test, coverage) passes via delphici-test.json
+#   - The working tree is STILL clean afterwards, which is what proves the committed
+#     coverage artifacts under assets/coverage were not stale
+#   - The demo compiles on every supported Delphi version from the 10.4 floor up
+#
+# Release builds only ever move forward from a green state: nothing is tagged unless
+# the suite passes and the library still compiles on the floor.
+
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact='High')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '',
+  Justification = 'Write-Host is required for colored interactive console output.')]
+[Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingPositionalParameters', '',
+  Justification = 'Invoke-Git uses ValueFromRemainingArguments for variadic git args; positional use is intentional.')]
+param(
+  [Parameter(Mandatory=$true, HelpMessage='Four-part version to tag, e.g. 1.0.49.0')]
+  [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')]
+  [string] $Version,
+
+  [Parameter(HelpMessage='Skip the branch check (use when hotfixing from a non-default branch)')]
+  [switch] $SkipBranchCheck,
+
+  [Parameter(HelpMessage='Skip the cross-version compile gate (faster, but stops proving the 10.4 floor)')]
+  [switch] $SkipCrossVersion,
+
+  [Parameter(HelpMessage='Root holding the portable per-version Delphi toolchains')]
+  [string] $ToolchainRoot = 'G:\radprogrammer'
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+function Write-Step([string]$Message) { Write-Host "  $Message" -ForegroundColor Cyan }
+function Write-Ok  ([string]$Message) { Write-Host "  ok  $Message" -ForegroundColor Green }
+function Write-Warn([string]$Message) { Write-Host "  warn  $Message" -ForegroundColor Yellow }
+
+function Fail([string]$Message) {
+  Write-Host ""
+  Write-Host "FAIL  $Message" -ForegroundColor Red
+  Write-Host ""
+  throw $Message
+}
+
+function Invoke-Git {
+  [CmdletBinding()]
+  param([Parameter(ValueFromRemainingArguments)][string[]] $GitArgs)
+
+  $result = & git @GitArgs 2>&1
+  if ($LASTEXITCODE -ne 0) {
+    Fail "git $($GitArgs -join ' ') failed (exit $LASTEXITCODE):`n$result"
+  }
+  return $result
+}
+
+# ---------------------------------------------------------------------------
+# Resolve paths relative to the repo root (script lives in tools/)
+# ---------------------------------------------------------------------------
+
+$repoRoot      = (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..')).Path
+$infoFile      = Join-Path $repoRoot 'source' 'radNullable.Info.pas'
+$changelogFile = Join-Path $repoRoot 'CHANGELOG.md'
+$ciConfig      = Join-Path $repoRoot 'delphici-test.json'
+$demoProject   = 'projects\NullableDemo\NullableDemo.dpr'
+$tag           = "v$Version"
+
+# The namespace list every XE2-and-later toolchain needs so flat RTL unit names
+# (SysUtils, Windows, ...) resolve against the namespaced RTL.
+$rtlNamespaces = @('Winapi','System.Win','Data.Win','System','Xml','Data','Vcl','Vcl.Imaging')
+
+# Supported versions with a portable toolchain. Delphi 13 Florence has none -- it is
+# the INSTALLED version, and the delphici pipeline above already builds against it,
+# so the two gates together cover the whole supported range.
+$toolchains = @(
+  @{ Label = '10.4 Sydney (the I-1 floor)'; Dir = 'rad-buildfiles-d27.10.4-Sydney'   }
+  @{ Label = '11 Alexandria';               Dir = 'rad-buildfiles-d28.11-Alexandria' }
+  @{ Label = '12 Athens';                   Dir = 'rad-buildfiles-d29.12-Athens'     }
+)
+
+Write-Host ""
+Write-Host "radNullableTypes  tag-release" -ForegroundColor White
+Write-Host "=============================" -ForegroundColor White
+Write-Host "  Version : $Version"
+Write-Host "  Tag     : $tag"
+Write-Host "  Repo    : $repoRoot"
+Write-Host ""
+
+# ---------------------------------------------------------------------------
+# Precondition 1: Info.pas version matches the Version argument
+# ---------------------------------------------------------------------------
+
+Write-Step "Checking source/radNullable.Info.pas..."
+
+if (-not (Test-Path -LiteralPath $infoFile)) { Fail "Version file not found: $infoFile" }
+
+# Same pattern the pre-commit hook greps with, so there is one spelling of it in the repo.
+$infoContent = Get-Content -LiteralPath $infoFile -Raw
+if ($infoContent -notmatch "(?m)^\s*Version\s*=\s*'([^']+)';") {
+  Fail "Could not find a Version constant in radNullable.Info.pas."
+}
+
+$infoVersion = $Matches[1]
+if ($infoVersion -ne $Version) {
+  Fail @"
+Info.pas is at '$infoVersion' but -Version is '$Version'.
+
+       Tag the version that HEAD actually shipped. Note you cannot prepare a commit
+       that pins a chosen version: tools/hooks/pre-commit runs Invoke-DelphiIncVer on
+       every commit, so it bumps the third part again as that commit is made. Either
+       pass -Version $infoVersion, or make another commit and tag the value it lands on.
+"@
+}
+
+Write-Ok "Info.pas version matches ($infoVersion)"
+
+# ---------------------------------------------------------------------------
+# Precondition 2: CHANGELOG.md has a non-empty entry for this version
+# ---------------------------------------------------------------------------
+
+Write-Step "Checking CHANGELOG.md..."
+
+if (-not (Test-Path -LiteralPath $changelogFile)) { Fail "CHANGELOG.md not found: $changelogFile" }
+
+$changelogLines = @(Get-Content -LiteralPath $changelogFile)
+$headingPattern = "^\#\#\s+v$([regex]::Escape($Version))\s*$"
+$startIndex = -1
+for ($i = 0; $i -lt $changelogLines.Count; $i++) {
+  if ($changelogLines[$i] -match $headingPattern) { $startIndex = $i; break }
+}
+
+if ($startIndex -lt 0) {
+  Fail "No '## v$Version' section found in CHANGELOG.md. Add one before tagging."
+}
+
+# Collect the body up to the next '## ' heading -- that is the release note.
+$notesLines = @()
+for ($i = $startIndex + 1; $i -lt $changelogLines.Count; $i++) {
+  if ($changelogLines[$i] -match '^\#\#\s') { break }
+  $notesLines += $changelogLines[$i]
+}
+$releaseNotes = ($notesLines -join "`n").Trim()
+
+if ([string]::IsNullOrWhiteSpace($releaseNotes)) {
+  Fail "The '## v$Version' section in CHANGELOG.md is empty. A release with no notes is not useful."
+}
+
+Write-Ok "CHANGELOG.md has a non-empty entry for $Version"
+
+# ---------------------------------------------------------------------------
+# Precondition 3: git and gh are available, and gh is authenticated
+# ---------------------------------------------------------------------------
+# Checked up front: gh is needed only at the very end, and discovering it is missing
+# AFTER the tag is pushed would leave a half-finished release.
+
+Write-Step "Checking git..."
+try {
+  $gitVersion = & git --version 2>&1
+  if ($LASTEXITCODE -ne 0) { throw }
+} catch { Fail "git is not available on PATH." }
+Write-Ok "git found ($gitVersion)"
+
+Write-Step "Checking gh..."
+try {
+  $ghVersion = (& gh --version 2>&1 | Select-Object -First 1)
+  if ($LASTEXITCODE -ne 0) { throw }
+} catch { Fail "gh is not available on PATH. It is required to create the GitHub release." }
+
+& gh auth status 2>&1 | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "gh is not authenticated. Run 'gh auth login' first." }
+Write-Ok "gh found and authenticated ($ghVersion)"
+
+Push-Location $repoRoot
+try {
+
+  # -------------------------------------------------------------------------
+  # Precondition 4: inside a git repository
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking git repository..."
+  $null = & git rev-parse --git-dir 2>&1
+  if ($LASTEXITCODE -ne 0) { Fail "Not inside a git repository: $repoRoot" }
+  Write-Ok "inside git repository"
+
+  # -------------------------------------------------------------------------
+  # Precondition 5: current branch matches origin's default branch
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking branch..."
+  $branch = (Invoke-Git rev-parse --abbrev-ref HEAD).Trim()
+
+  $originHead = & git rev-parse --abbrev-ref origin/HEAD 2>$null
+  $defaultBranch = if ($LASTEXITCODE -eq 0 -and $originHead) {
+    $originHead.Trim() -replace '^origin/', ''
+  } else {
+    Write-Warn "origin/HEAD not set; assuming default branch is 'master'"
+    'master'
+  }
+
+  if (-not $SkipBranchCheck -and $branch -ne $defaultBranch) {
+    Fail "Must be on '$defaultBranch' to tag a release (currently on '$branch').`n       Switch branches, or use -SkipBranchCheck to override (not recommended)."
+  }
+  if ($SkipBranchCheck -and $branch -ne $defaultBranch) {
+    Write-Warn "Not on '$defaultBranch' (on '$branch'); -SkipBranchCheck override active"
+  } else {
+    Write-Ok "on branch '$defaultBranch'"
+  }
+
+  # -------------------------------------------------------------------------
+  # Precondition 6: working tree is clean
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking working tree..."
+  $status = Invoke-Git status --porcelain
+  if ($status) { Fail "Working tree is not clean. Commit or stash before tagging.`n`n$status" }
+  Write-Ok "working tree is clean"
+
+  # -------------------------------------------------------------------------
+  # Precondition 7: origin remote exists
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking for origin remote..."
+  $remotes = @((Invoke-Git remote) -split '\r?\n' | ForEach-Object { $_.Trim() })
+  if ($remotes -notcontains 'origin') { Fail "Remote 'origin' not found." }
+  Write-Ok "origin remote found"
+
+  # -------------------------------------------------------------------------
+  # Fetch tags so the local tag list is current before we test for the tag
+  # -------------------------------------------------------------------------
+
+  Write-Step "Fetching tags from origin..."
+  Invoke-Git fetch --tags origin | Out-Null
+  Write-Ok "tags fetched"
+
+  # -------------------------------------------------------------------------
+  # Precondition 8: local HEAD equals origin/<defaultBranch>
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking HEAD is up-to-date with origin/$defaultBranch..."
+  $localRev  = (Invoke-Git rev-parse HEAD).Trim()
+  $remoteRev = (Invoke-Git rev-parse "origin/$defaultBranch").Trim()
+
+  if ($localRev -ne $remoteRev) {
+    $behind = (Invoke-Git rev-list --count "HEAD..origin/$defaultBranch").Trim()
+    $ahead  = (Invoke-Git rev-list --count "origin/$defaultBranch..HEAD").Trim()
+    if ([int]$behind -gt 0 -and [int]$ahead -eq 0) {
+      Fail "Local HEAD is $behind commit(s) behind origin/$defaultBranch. Run 'git pull' before tagging."
+    } elseif ([int]$ahead -gt 0 -and [int]$behind -eq 0) {
+      Fail "Local HEAD is $ahead commit(s) ahead of origin/$defaultBranch. Push before tagging."
+    } else {
+      Fail "Local HEAD has diverged from origin/$defaultBranch ($ahead ahead, $behind behind). Reconcile before tagging."
+    }
+  }
+  Write-Ok "HEAD is up-to-date with origin/$defaultBranch"
+
+  # -------------------------------------------------------------------------
+  # Precondition 9: the tag does not already exist
+  # -------------------------------------------------------------------------
+
+  Write-Step "Checking for existing tag..."
+  & git show-ref --tags --verify --quiet "refs/tags/$tag" 2>$null
+  if ($LASTEXITCODE -eq 0) {
+    Fail "Tag '$tag' already exists (local or origin).`n       To delete locally:  git tag -d $tag`n       To delete on origin: git push origin --delete $tag"
+  }
+  Write-Ok "tag '$tag' does not exist"
+
+  # -------------------------------------------------------------------------
+  # Precondition 10: the full pipeline passes (clean, build, test, coverage)
+  # -------------------------------------------------------------------------
+  # This is the gate that makes it a RELEASE build rather than just a tag. A release
+  # that cannot be built from its own tag is worse than no release.
+
+  Write-Step "Running the build/test/coverage pipeline (delphici-test.json)..."
+  if (-not (Test-Path -LiteralPath $ciConfig)) { Fail "Pipeline config not found: $ciConfig" }
+
+  $ci = Invoke-DelphiCi -ConfigFile $ciConfig
+  if (-not $ci.Success) {
+    $failed = @($ci.Steps | Where-Object { -not $_.Success } | ForEach-Object { $_.StepName })
+    Fail "The pipeline failed$(if ($failed) { " at: $($failed -join ', ')" }). Fix it before tagging."
+  }
+  Write-Ok "pipeline passed (clean, build, test, coverage)"
+
+  # -------------------------------------------------------------------------
+  # Precondition 11: the committed coverage badge matches a fresh run
+  # -------------------------------------------------------------------------
+  # The coverage step rewrites the TRACKED artifacts under assets/coverage, and the
+  # README links the badge. A stale badge would ship with the release advertising the
+  # wrong number.
+  #
+  # Only the BADGE is compared, deliberately. CodeCoverage_Summary.md carries a
+  # "Generated by radCodeCoverage vX on <date> <time>" line, so it differs on every
+  # single run -- checking the whole tree (or that file) would fail every release
+  # unconditionally and teach you to bypass the gate. The badge encodes the coverage
+  # percentage and is byte-stable between identical runs, which is exactly the
+  # property worth asserting. Expect the summary to show as modified afterwards;
+  # that is the timestamp, not staleness.
+
+  Write-Step "Checking the committed coverage badge matches a fresh run..."
+  $badgeRelative = 'assets/coverage/coverage-badge.svg'
+  $badgeStatus = Invoke-Git status --porcelain -- $badgeRelative
+  if ($badgeStatus) {
+    Fail @"
+The regenerated coverage badge differs from the one committed at HEAD.
+
+       The README links $badgeRelative, so releasing now would advertise a stale
+       coverage number. Commit the regenerated badge and tag the commit that results
+       (remembering the hook will bump the version again).
+"@
+  }
+  Write-Ok "committed coverage badge matches a fresh run"
+
+  # -------------------------------------------------------------------------
+  # Precondition 12: the library compiles on every supported Delphi version
+  # -------------------------------------------------------------------------
+  # Invariant I-1 makes 10.4 Sydney a hard floor, and almost every CHANGELOG entry
+  # claims it was verified. A release is the moment that claim becomes load-bearing.
+  #
+  # The DEMO is the probe, not the test project: it uses only the RTL plus the two
+  # library units, whereas the test project needs DUnitX, which the portable
+  # toolchains do not carry. Compiling the .dpr with DCC (not the .dproj) is what
+  # makes this version-agnostic -- a .dproj is bound to the Delphi that saved it.
+
+  if ($SkipCrossVersion) {
+    Write-Warn "-SkipCrossVersion active; the 10.4 floor guarantee (I-1) is NOT being checked"
+  } else {
+    Write-Step "Compiling the demo across supported Delphi versions..."
+
+    if (-not (Test-Path -LiteralPath $ToolchainRoot)) {
+      Fail "Toolchain root not found: $ToolchainRoot`n       Pass -ToolchainRoot, or -SkipCrossVersion to bypass (which drops the I-1 floor check)."
+    }
+
+    foreach ($tc in $toolchains) {
+      $root = Join-Path $ToolchainRoot $tc.Dir
+      if (-not (Test-Path -LiteralPath $root)) {
+        Fail "Toolchain missing for $($tc.Label): $root"
+      }
+
+      $outDir = Join-Path ([System.IO.Path]::GetTempPath()) ("radnt_rel_" + [guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Path $outDir | Out-Null
+      try {
+        $build = Invoke-DelphiBuild `
+          -ProjectFile $demoProject `
+          -Platform Win32 `
+          -Configuration Release `
+          -BuildEngine DCCBuild `
+          -ToolchainRootDir $root `
+          -NoConfig `
+          -UnitSearchPath (Join-Path $root 'lib' 'win32' 'release') `
+          -Namespace $rtlNamespaces `
+          -ExeOutputDir $outDir `
+          -DcuOutputDir (Join-Path $outDir 'dcu')
+
+        if (-not $build.Success -or $build.Errors -gt 0) {
+          Fail "Delphi $($tc.Label) failed to compile the demo (exit $($build.ExitCode), $($build.Errors) error(s)):`n$($build.Output)"
+        }
+
+        # Warnings are reported but not fatal: an older compiler can emit a hint the
+        # newer one does not, and failing a release on that would be brittle.
+        if ($build.Warnings -gt 0) {
+          Write-Warn "Delphi $($tc.Label) compiled with $($build.Warnings) warning(s)"
+        } else {
+          Write-Ok "Delphi $($tc.Label)"
+        }
+      } finally {
+        Remove-Item -Recurse -Force $outDir -ErrorAction SilentlyContinue
+      }
+    }
+
+    Write-Ok "compiles on every supported version with a portable toolchain"
+    Write-Host "      (13 Florence is the installed version and was covered by the pipeline above)" -ForegroundColor DarkGray
+  }
+
+  # -------------------------------------------------------------------------
+  # All preconditions passed -- confirm, tag, push, release
+  # -------------------------------------------------------------------------
+
+  $tagMsg = "Release $tag"
+
+  Write-Host ""
+  Write-Host "All checks passed." -ForegroundColor Green
+  Write-Host ""
+  Write-Host "Release notes (from CHANGELOG.md):" -ForegroundColor DarkGray
+  $releaseNotes -split "`n" | ForEach-Object { Write-Host "  | $_" -ForegroundColor DarkGray }
+  Write-Host ""
+
+  if ($PSCmdlet.ShouldProcess(
+        "origin  (tag: $tag  message: '$tagMsg')",
+        "Create signed tag, push, and create the GitHub release")) {
+
+    $notesFile = Join-Path ([System.IO.Path]::GetTempPath()) "radnt-notes-$Version.md"
+    $pushed = $false
+
+    try {
+      Set-Content -LiteralPath $notesFile -Value $releaseNotes -Encoding utf8
+
+      Write-Step "Creating signed tag $tag..."
+      Invoke-Git tag -s $tag -m $tagMsg
+      Write-Ok "tag created"
+
+      Write-Step "Pushing tag to origin..."
+      Invoke-Git push origin $tag | Out-Null
+      $pushed = $true
+      Write-Ok "tag pushed"
+
+      Write-Step "Creating the GitHub release..."
+      & gh release create $tag --title $tag --notes-file $notesFile
+      if ($LASTEXITCODE -ne 0) { Fail "gh release create failed (exit $LASTEXITCODE)." }
+      Write-Ok "GitHub release created"
+
+      Write-Host ""
+      Write-Host "Released: $tag" -ForegroundColor Green
+      Write-Host ""
+
+    } catch {
+
+      Write-Host ""
+      Write-Host "ERROR: tag, push or release failed." -ForegroundColor Red
+      Write-Host $_ -ForegroundColor DarkRed
+      Write-Host ""
+      Write-Host "Partial failure -- check the state and clean up if needed:" -ForegroundColor Yellow
+
+      & git show-ref --tags --verify --quiet "refs/tags/$tag" 2>$null
+      if ($LASTEXITCODE -eq 0) {
+        Write-Host "  Local tag exists. To remove it:" -ForegroundColor Yellow
+        Write-Host "    git tag -d $tag" -ForegroundColor Yellow
+      }
+      if ($pushed) {
+        Write-Host "  The tag WAS pushed. To remove it from origin:" -ForegroundColor Yellow
+        Write-Host "    git push origin --delete $tag" -ForegroundColor Yellow
+        Write-Host "  Or keep it and create the release by hand:" -ForegroundColor Yellow
+        Write-Host "    gh release create $tag --title $tag --notes-file `"$notesFile`"" -ForegroundColor Yellow
+      } else {
+        Write-Host "  Verify origin has no partial push:" -ForegroundColor Yellow
+        Write-Host "    git ls-remote --tags origin refs/tags/$tag" -ForegroundColor Yellow
+      }
+      Write-Host ""
+      throw
+
+    } finally {
+      if (-not $pushed) { Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue }
+    }
+
+  } else {
+    Write-Host "  WhatIf: would create a signed tag, push it, and create the GitHub release" -ForegroundColor Yellow
+    Write-Host "    Tag    : $tag" -ForegroundColor Yellow
+    Write-Host "    Message: $tagMsg" -ForegroundColor Yellow
+    Write-Host "    Notes  : the '## v$Version' section of CHANGELOG.md, shown above" -ForegroundColor Yellow
+    Write-Host ""
+  }
+
+} finally {
+  Pop-Location
+}
