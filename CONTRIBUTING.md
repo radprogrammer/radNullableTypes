@@ -30,6 +30,11 @@ Particularly useful:
   platform.
 - **Feature requests** -- no promises, but a concrete use case is genuinely useful
   input, and several shipped features started as one.
+- **"Used in" reports** -- tell me where you are using these units. Knowing which
+  parts are depended on, and which Delphi versions are really in the field, is what
+  informs compatibility decisions. A link is optional, since most Delphi work is
+  commercial or in-house with nothing public to point at, and entries are only listed
+  in the README if you say you are happy for them to be.
 
 Please include:
 

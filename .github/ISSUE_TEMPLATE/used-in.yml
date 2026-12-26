@@ -1,0 +1,94 @@
+name: Used in a project
+description: Tell the maintainer where you are using these units. Optionally get listed in the README.
+title: "[Used in]: "
+labels:
+  - used-in
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Knowing where this library actually runs is genuinely useful - it tells the
+        maintainer which parts cannot be broken and which Delphi versions are really in
+        the field. There is no obligation to file this, and nothing here is required of
+        you as a user.
+
+        **A link is optional.** Most real Delphi work is commercial or in-house and has
+        nothing public to point at. Say so and the entry still counts - the signal about
+        which parts you depend on is the valuable half.
+
+  - type: input
+    id: project
+    attributes:
+      label: Project, product or organisation
+      description: Whatever you are happy to have named. "A private line-of-business app" is a perfectly good answer.
+    validations:
+      required: true
+
+  - type: input
+    id: link
+    attributes:
+      label: Link
+      description: Leave blank if there is nothing public. Do not invent one.
+      placeholder: https://example.com
+    validations:
+      required: false
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of project
+      options:
+        - Commercial product
+        - In-house / line-of-business application
+        - Open source library or application
+        - Developer tool or utility
+        - Hobby or personal project
+        - Prefer not to say
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: parts
+    attributes:
+      label: Which parts do you use
+      description: Tick all that apply. This is the part that feeds compatibility decisions.
+      options:
+        - label: "`TNullable` (the two-state nullable)"
+        - label: "`TTriState` (the three-state presence type)"
+        - label: "The RTTI / Variant / TValue / JSON bridge (`radNullable.Rtti`)"
+        - label: "The comparers, for dictionary keys or sorting"
+        - label: "The named aliases (`TNullableString`, `TNullableGuid`, and so on)"
+
+  - type: checkboxes
+    id: versions
+    attributes:
+      label: Delphi versions you build with
+      description: Tick all that apply.
+      options:
+        - label: "13"
+        - label: "12 Athens"
+        - label: "11 Alexandria"
+        - label: "10.4 Sydney"
+
+  - type: textarea
+    id: usage
+    attributes:
+      label: What you use it for
+      description: |
+        A sentence or two. What problem it solves for you, and anything that surprised
+        you - good or bad - is more useful than a feature list.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: permission
+    attributes:
+      label: Permission to list this
+      description: |
+        Entries may be transcribed into a usage section in the README. Please confirm
+        both before submitting.
+      options:
+        - label: I am happy for this to be listed publicly in the README.
+          required: true
+        - label: I have the authority to name this project or organisation publicly.
+          required: true
