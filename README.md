@@ -306,5 +306,5 @@ define when building headless so the TestInsight runner is not activated:
        width="64" />
 </a>
 <br/>
-Built for Delphi Developers
+
 </div>
