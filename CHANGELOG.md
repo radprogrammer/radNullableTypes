@@ -3,6 +3,9 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.49.0
+- Issue templates added
+
 ## v0.6.48.0
 - Fix: the conversion layer now honours its documented error contract everywhere. Six `JSONToValue` branches (`TDateTime`, `TDate`, `TTime`, `Boolean`, enum, `TGUID`) used hard `as TJSON...` casts and the raising RTL converters, so a wrong JSON kind leaked `EInvalidCast` and malformed-but-right-kind text leaked `EConvertError` -- both escaping the `ENullableConversion` contract that only the numeric branches had honoured since v0.1.12.0. The compile-time `FromValue<T>` / `FromJSON<T>` and the whole `ValueToJSON` encode path had the same gap. Decoder tolerance is deliberately unchanged: a quoted `"true"` or a numeric enum ordinal is still rejected, just cleanly.
 [#19](https://github.com/radprogrammer/radNullableTypes/issues/19)

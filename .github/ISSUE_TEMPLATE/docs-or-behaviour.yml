@@ -1,0 +1,49 @@
+name: Documentation gap or question about intended behaviour
+description: The docs left you guessing, or you are not sure whether something is a bug.
+title: "[Docs]: "
+labels:
+  - documentation
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If the documentation left you guessing, that is a documentation bug worth
+        reporting - use this rather than hesitating over whether it qualifies.
+
+        This is also the right place if you are unsure whether a behaviour is
+        intentional. If you think one of the
+        [design invariants](https://github.com/radprogrammer/radNullableTypes/blob/master/docs/dev-note--design-invariants.md)
+        is itself wrong, say so here - that is a useful conversation. It just needs to
+        happen before the code changes, which is the rule the maintainer follows too.
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - README
+        - Design invariants note
+        - CONTRIBUTING
+        - CHANGELOG
+        - Source comments or XML doc comments
+        - NullableDemo project
+        - Not documented anywhere (that is the problem)
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What is unclear
+      description: Quote the passage if there is one, and say what reading you came away with.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you were trying to find out
+      description: The question you came with. Knowing that is usually what fixes the docs.
+    validations:
+      required: false

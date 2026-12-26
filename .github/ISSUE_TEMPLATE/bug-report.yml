@@ -1,0 +1,110 @@
+name: Bug report
+description: Wrong result, a crash, a leak, or behaviour that contradicts the documentation.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        Please check [the design invariants](https://github.com/radprogrammer/radNullableTypes/blob/master/docs/dev-note--design-invariants.md)
+        first. The most commonly reported non-bugs are all documented there with the
+        reasoning behind them.
+
+  - type: checkboxes
+    id: invariants
+    attributes:
+      label: Not one of the documented deliberate behaviours
+      description: These four are by design, not defects. Please confirm the issue is not one of them.
+      options:
+        - label: "`null = null` is True and null sorts below every value (I-5). This is .NET Nullable parity, deliberately not SQL three-valued logic."
+          required: true
+        - label: "Unwrapping to a bare `T` requires an explicit cast and never happens implicitly (I-3)."
+          required: true
+        - label: "`TNullable` has exactly two states. Telling \"field omitted\" from \"field explicitly null\" is `TTriState`'s job (I-9, I-13)."
+          required: true
+        - label: "Using a nullable as a dictionary key requires the supplied comparer, not the stock record comparer (I-8)."
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TNullable (core)
+        - TTriState (core)
+        - RTTI / Variant / TValue / JSON bridge (radNullable.Rtti)
+        - Comparers, dictionary keys or sorting
+        - NullableDemo project
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: delphi
+    attributes:
+      label: Delphi version
+      options:
+        - "13"
+        - "12 Athens"
+        - "11 Alexandria"
+        - "10.4 Sydney (the supported floor)"
+        - "Older than 10.4 (not supported - see the Requirements section of the README)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target platform
+      options:
+        - Win64
+        - Win32
+        - Other (say which below)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Library version
+      description: The `Version` constant in `source/radNullable.Info.pas`, or the commit SHA you are on.
+      placeholder: "0.6.48.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: |
+        The smallest snippet that shows the problem. Most issues here fit in a dozen
+        lines - a declaration, an assignment and an assertion is usually enough.
+      render: pascal
+      placeholder: |
+        var
+          N: TNullable<Integer>;
+        begin
+          N := 42;
+          Assert(N.HasValue);
+        end;
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What actually happened
+      description: Include the exact exception class and message if one was raised.
+    validations:
+      required: true

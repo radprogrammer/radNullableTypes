@@ -1,0 +1,62 @@
+name: Feature request
+description: Suggest a type, member, conversion or integration that does not exist yet.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No promises, but a concrete use case is genuinely useful input - several shipped
+        features started as one, including the cached comparer set.
+
+        Two things shape what gets accepted. The core unit is deliberately
+        dependency-light, so anything needing `System.Rtti`, `System.Variants` or
+        `System.JSON` belongs in the companion unit rather than the core. And the
+        library provides the types; decisions that belong to a serializer (custom enum
+        wire names, for example) stay with the serializer - see issue #10 for how that
+        was settled.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - TNullable (core)
+        - TTriState (core)
+        - RTTI / Variant / TValue / JSON bridge (radNullable.Rtti)
+        - Comparers, dictionary keys or sorting
+        - A new named alias
+        - Packaging or installation
+        - Documentation or examples
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: |
+        What are you trying to do that the library does not support today? Describe the
+        use case rather than the implementation - the concrete scenario is the part that
+        decides this.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: What you would like it to do. A sketch of the call site is ideal.
+      render: pascal
+    validations:
+      required: false
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Current workaround
+      description: How you are solving it now, if you are. This helps gauge how much the gap costs.
+    validations:
+      required: false

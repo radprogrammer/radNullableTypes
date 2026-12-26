@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Design invariants (read this before reporting a bug)
+    url: https://github.com/radprogrammer/radNullableTypes/blob/master/docs/dev-note--design-invariants.md
+    about: Several behaviours that look like bugs are deliberate and recorded here with the reasoning - null equals null, null sorting below every value, explicit-only unwrapping, and two-state vs tri-state.
+  - name: Usage guide
+    url: https://github.com/radprogrammer/radNullableTypes#readme
+    about: TNullable and TTriState usage, the comparers, the RTTI/JSON bridge, and the Delphi 10.4 floor.
+  - name: Contributing policy
+    url: https://github.com/radprogrammer/radNullableTypes/blob/master/CONTRIBUTING.md
+    about: Pull requests are not accepted. Issues are the recommended channel, and reuse under MIT is explicitly fine.
+  - name: Changelog
+    url: https://github.com/radprogrammer/radNullableTypes/blob/master/CHANGELOG.md
+    about: Check whether the behaviour you are seeing was already changed in a later version.

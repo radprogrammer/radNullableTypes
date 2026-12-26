@@ -1,0 +1,80 @@
+name: Compile or compatibility problem
+description: It will not compile, or it behaves differently, on a supported Delphi version or platform.
+title: "[Compat]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this when the code does not build, or builds but misbehaves, on a specific
+        Delphi version or target.
+
+        **Delphi 10.4 Sydney is a hard floor** and is enforced with a `{$MESSAGE FATAL}`.
+        It is required for the custom managed-record `Initialize` operator, which is what
+        guarantees a freshly declared nullable reads as null rather than as stack garbage
+        (invariant I-1). A build failure below 10.4 is expected behaviour, not a bug -
+        lowering the floor is tracked in issue #13 and is not currently planned.
+
+  - type: dropdown
+    id: delphi
+    attributes:
+      label: Delphi version
+      options:
+        - "13"
+        - "12 Athens"
+        - "11 Alexandria"
+        - "10.4 Sydney (the supported floor)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Target platform
+      options:
+        - Win64
+        - Win32
+        - Other (say which below)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What happens
+      options:
+        - Compile error
+        - Compiler warning or hint
+        - Links, but behaves differently from other versions
+        - Linker or RTTI problem
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Library version
+      description: The `Version` constant in `source/radNullable.Info.pas`, or the commit SHA you are on.
+      placeholder: "0.6.48.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Compiler output
+      description: Paste the exact messages, including the unit and line numbers.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: How you are consuming the library
+      description: |
+        Source path, a package, or a package manager - and whether the bundled test
+        project (`test/radNullable.Tests.dproj`) builds for you on the same machine.
+    validations:
+      required: false
