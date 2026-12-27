@@ -42,7 +42,7 @@ Add the `source` directory to your project's search path and use the units:
 ```pascal
 uses
   radNullable,        // TNullable<T>, TTriState<T>, TNullableComparer<T>, NullValue
-  radNullable.Rtti;   // TNullableRtti -- Variant / TValue / JSON conversions (optional)
+  radNullable.Rtti;   // Optional for TNullableRtti -- Variant / TValue / JSON conversions
 ```
 
 ## TNullable&lt;T&gt;
@@ -149,7 +149,7 @@ Dict := TDictionary<TNullableString, Integer>.Create(NullableStringComparer);
 
 ### Named aliases
 
-Shorthand aliases are declared for the common instantiations (a named type is far
+Shorthand aliases are declared for the common instantiations (a named type can be
 easier to register with a serializer than an open generic):
 `TNullableString`, `TNullableBoolean`, `TNullableInteger`, `TNullableInt64`,
 `TNullableSingle`, `TNullableDouble`, `TNullableCurrency`, `TNullableDate`,
@@ -201,13 +201,13 @@ end;
 ```
 
 `TTriState` is deliberately **not** the default -- most fields only need
-omit-or-value, which two-state `TNullable<T>` handles. Reach for `TTriState<T>`
-only where the API genuinely distinguishes absent from null. The same alias set
+omit-or-value, which two-state `TNullable<T>` handles. Utilize `TTriState<T>`
+when the API genuinely distinguishes `absent` from `null`. NOTE: the same alias set
 exists (`TTriStateString`, `TTriStateInteger`, ...).
 
 ## Serialization (radNullable.Rtti)
 
-`TNullableRtti` provides Variant / `TValue` / JSON conversions in two layers.
+The optional `radNullable.Rtti` unit provides `TNullableRtti` for Variant / `TValue` / JSON conversions in two layers.
 
 **Compile-time** helpers, for call sites that know `T`. Every returned
 `TJSONValue` is owned by the caller:
@@ -285,13 +285,12 @@ SQL) null semantics, implicit-in/explicit-out conversions, the RTTI field-exposu
 directive the bridge depends on, and why absent-ness lives in a distinct type
 rather than a widened nullable -- are documented in
 [`docs/dev-note--design-invariants.md`](docs/dev-note--design-invariants.md).
-Read it before changing operator overloads, the `{$RTTI EXPLICIT FIELDS}`
-directive, or anything in the runtime RTTI layer.
+
 
 ## Tests
 
-A DUnitX suite with 90+ tests lives under `test/` (`radNullable.Tests.dproj`). Pass the `CI`
-define when building headless so the TestInsight runner is not activated:
+A DUnitX suite with 90+ tests lives under `test/` (`radNullable.Tests.dproj`). 
+For scripted builds, pass the `CI` define so the TestInsight runner is not activated:
 
 ```
 /p:DCC_Define="$(DCC_Define);CI"
