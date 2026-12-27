@@ -14,7 +14,7 @@ unit radNullable.Info;
 interface
 
 const
-  Version = '0.7.55.0';
+  Version = '0.7.56.0';
 
 implementation
 
