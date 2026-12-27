@@ -94,7 +94,11 @@ begin
     ShowNullableBasics;
     ShowMergePatch;
     Writeln('Done.');
-    readln;
+
+    {$WARN SYMBOL_PLATFORM OFF}
+    if DebugHook <> 0 then
+    {$WARN SYMBOL_PLATFORM ON}
+      Readln;
   except
     on E: Exception do
       Writeln(E.ClassName, ': ', E.Message);

@@ -1059,3 +1059,65 @@ Acceptance criteria:
 - [ ] `-WhatIf` reports what would be attached without building or pushing anything
 - [ ] The partial-failure path mentions the archive, so a half-finished release can be
       completed by hand
+---
+Title: Skip the demo's readln when no IDE/debugger is attached
+Issue: #22
+Labels: demo
+Body:
+`projects/NullableDemo/NullableDemo.dpr` ends with a bare `readln`, which exists so the
+console window stays open when the demo is launched from the IDE. Launched any other
+way -- from a terminal, a script, or an automated smoke check -- it blocks forever with
+no indication why. Guard it so the readln only runs when a debugger is actually
+attached.
+
+Why it matters beyond tidiness: the bare readln is the single reason the demo can never
+be used as an automated smoke test. The release gate added in #20 COMPILES the demo on
+every supported Delphi version but deliberately does not run it, and running it is the
+obvious next step -- the demo prints the omit / null / value JSON that is the library's
+headline behaviour, so executing it would verify at release time that the three states
+actually reach the wire. That cannot happen while the program waits on stdin.
+
+Implementation (already drafted in the working tree, not yet committed):
+
+    if DebugHook <> 0 then
+      readln;
+
+`System.DebugHook` is the right probe here. It needs no additional unit -- System is
+implicit -- which preserves the demo's RTL-only uses clause. The alternative,
+`IsDebuggerPresent` from `Winapi.Windows`, would make the library's only sample program
+Windows-only, which directly undercuts the README's "Pure RTL -- no platform-specific
+code" claim. Reject that route.
+
+MUST FIX before this is done -- the draft introduces a compiler warning:
+
+    NullableDemo.dpr(98) Warning: W1002 Symbol 'DebugHook' is specific to a platform
+
+Measured on the 10.4 Sydney and 12 Athens toolchains: the demo went from 0 warnings to
+1. `DebugHook` is marked `platform` in System.pas, so every reference raises W1002. The
+whole repo has held at zero warnings, and the release gate reports warning counts
+WITHOUT failing on them, so this would ship silently. Scope the suppression narrowly
+rather than disabling it file-wide:
+
+    {$WARN SYMBOL_PLATFORM OFF}
+        if DebugHook <> 0 then
+          readln;
+    {$WARN SYMBOL_PLATFORM ON}
+
+`$WARN SYMBOL_PLATFORM` is available well below the 10.4 floor, so this is safe on every
+supported version.
+
+Known limitation, worth accepting rather than chasing: `DebugHook` is non-zero only when
+running UNDER the debugger (F9). Run Without Debugging (Shift+Ctrl+F9) leaves it zero, so
+the window still closes in that case. Detecting "this process owns the console" instead
+(via `GetConsoleProcessList`) would cover that too, but it needs `Winapi.Windows` and so
+is rejected for the same reason as `IsDebuggerPresent`. F9 is the case the readln was
+added for.
+
+Acceptance criteria:
+- [ ] The demo's readln runs only when a debugger is attached
+- [ ] The demo compiles with ZERO warnings on 10.4 Sydney, 11 Alexandria and 12 Athens,
+      and on the installed version -- the W1002 above must be gone, not merely tolerated
+- [ ] The demo's uses clause still pulls only RTL units plus the two library units
+- [ ] Running the demo from a plain terminal or a script completes without blocking
+- [ ] The DebugHook / Run-Without-Debugging limitation is noted in a comment so it is
+      not rediscovered as a bug

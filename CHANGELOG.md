@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.54.0
+- Skip the demo's `readln` when no IDE/debugger is attached
+[#22](https://github.com/radprogrammer/radNullableTypes/issues/22)
+
 ## v0.7.52.0
 - Releases now carry `radNullableTypes-vW.X.Y.Z-source.zip`: the three units under `source/`, plus `LICENSE` and `README.md`. GitHub's auto-generated archives hold the whole repository -- the DUnitX test project, the demo, tooling, brand assets -- which is mostly noise for a consumer and invites opening a test project that will not build without DUnitX. The archive is built with `git archive` from the tag itself, so its contents match the tag by construction, and its entry list is asserted before the release is published rather than trusted.
 [#21](https://github.com/radprogrammer/radNullableTypes/issues/21)
