@@ -3,6 +3,9 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.55.0
+- Add test badge to readme
+
 ## v0.7.54.0
 - Skip the demo's `readln` when no IDE/debugger is attached
 [#22](https://github.com/radprogrammer/radNullableTypes/issues/22)
