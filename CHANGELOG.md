@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.52.0
+- Releases now carry `radNullableTypes-vW.X.Y.Z-source.zip`: the three units under `source/`, plus `LICENSE` and `README.md`. GitHub's auto-generated archives hold the whole repository -- the DUnitX test project, the demo, tooling, brand assets -- which is mostly noise for a consumer and invites opening a test project that will not build without DUnitX. The archive is built with `git archive` from the tag itself, so its contents match the tag by construction, and its entry list is asserted before the release is published rather than trusted.
+[#21](https://github.com/radprogrammer/radNullableTypes/issues/21)
+
 ## v0.7.51.0
 - Add `tools/tag-release.ps1`, the release-build gate, ahead of 1.0. It validates twelve preconditions before anything is created or pushed, then makes a signed annotated tag, pushes it, and creates the GitHub release with the matching CHANGELOG section as the body. Supports `-WhatIf`.
 - The gate is what makes it a release *build*: the tag is refused unless the full `delphici-test.json` pipeline passes (clean, build, test, coverage), the committed coverage badge matches that fresh run, and the demo still compiles on every supported Delphi version -- 10.4 Sydney (the I-1 floor), 11 Alexandria and 12 Athens via the portable toolchains, with 13 Florence covered by the pipeline itself.

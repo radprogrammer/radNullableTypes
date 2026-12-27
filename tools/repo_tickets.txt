@@ -993,3 +993,69 @@ Acceptance criteria:
 - [ ] Partial-failure path prints concrete cleanup commands, as the reference does
 - [ ] Dry-run verified with `-WhatIf`, and the precondition failures verified by
       deliberately breaking each one -- a check only ever seen to pass is not a check
+---
+Title: Attach a consumer-focused source archive to each release
+Issue: #21
+Status: closed
+Labels: enhancement
+Body:
+Releases currently carry no attached assets, so the only downloads are GitHub's
+auto-generated full-repository archives. Those contain the DUnitX test project, the
+demo, `tools/`, the brand assets, the coverage artifacts and `.github` -- for a
+consumer that is mostly noise, and worse, it invites opening the test project and then
+wondering why it will not build without DUnitX on the library path.
+
+Attach a focused archive instead, built by `tools/tag-release.ps1` after all gates pass.
+
+Contents (decided):
+
+    source/radNullable.pas
+    source/radNullable.Rtti.pas
+    source/radNullable.Info.pas
+    LICENSE
+    README.md
+
+Keep the `source/` folder inside the archive rather than flattening it. The README's
+install step is literally "add the `source` directory to your project's search path",
+and both the demo and the test project reference `..\..\source\radNullable.pas`. A flat
+archive of three loose units would match no documented instruction.
+
+LICENSE is included even though every unit already carries an MIT header with the
+copyright line: MIT asks for the notice in "all copies or substantial portions", and the
+file costs a kilobyte, so including it removes the argument entirely. README.md is
+included so a copy unzipped into a vendor folder still explains itself a year later.
+
+Name: `radNullableTypes-v<Version>-source.zip`. The version belongs in the filename so a
+downloaded copy is self-identifying when someone has several vendored side by side.
+
+Build it with `git archive`, NOT `Compress-Archive` over the working tree:
+
+    git archive --format=zip -o <out> <tag> source LICENSE README.md
+
+That produces the archive from the TAGGED COMMIT, so its contents match the tag by
+construction rather than by assumption. The clean-tree precondition already makes the
+working tree identical, but `git archive` needs no path-filtering logic and cannot pick
+up an uncommitted edit. Note it honours `export-ignore` in `.gitattributes`; none is set
+today, so nothing is silently dropped -- but adding one later would quietly change what
+ships, which is worth a comment at the call site.
+
+Ordering matters: `git archive <tag>` cannot read a tag that does not exist yet, so the
+archive is built AFTER the tag is created and BEFORE `gh release create`, inside the
+ShouldProcess block. Pass it to `gh release create` as a positional file argument.
+
+Verify the archive rather than trusting it. A wrong path argument produces an EMPTY zip
+and `gh release create` would cheerfully attach it, publishing a release whose only
+focused asset is useless. Assert the entry list before attaching.
+
+Out of scope: retro-fitting the asset onto the already-published v0.7.51.0 release.
+
+Acceptance criteria:
+- [ ] `tag-release.ps1` builds `radNullableTypes-v<Version>-source.zip` from the tag
+      using `git archive`
+- [ ] The archive contains the three units under `source/`, plus LICENSE and README.md
+- [ ] The entry list is asserted before the release is created; a missing entry or an
+      empty archive fails the run rather than being attached
+- [ ] The archive is attached to the GitHub release
+- [ ] `-WhatIf` reports what would be attached without building or pushing anything
+- [ ] The partial-failure path mentions the archive, so a half-finished release can be
+      completed by hand

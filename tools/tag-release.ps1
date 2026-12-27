@@ -1,6 +1,8 @@
 # tools/tag-release.ps1
 # Creates and pushes a vW.X.Y.Z release tag for radNullableTypes, then creates the
-# GitHub release with the matching CHANGELOG section as its body.
+# GitHub release with the matching CHANGELOG section as its body and a focused source
+# archive attached (the three units under source/, plus LICENSE and README.md --
+# unlike GitHub's auto-generated archives, which hold the whole repository).
 #
 # Requires: PowerShell 7+, git and gh on PATH, and the Delphi.PowerShell.CI module.
 #
@@ -17,9 +19,11 @@
 #   - origin exists, and local HEAD equals origin/<default branch>
 #   - The tag does not already exist locally or on origin
 #   - The full pipeline (clean, build, test, coverage) passes via delphici-test.json
-#   - The working tree is STILL clean afterwards, which is what proves the committed
-#     coverage artifacts under assets/coverage were not stale
+#   - The committed coverage badge matches that fresh run, so a stale badge cannot ship
 #   - The demo compiles on every supported Delphi version from the 10.4 floor up
+#
+# And after the tag exists, before the release is published:
+#   - The source archive built from the tag contains every expected entry
 #
 # Release builds only ever move forward from a green state: nothing is tagged unless
 # the suite passes and the library still compiles on the floor.
@@ -83,6 +87,20 @@ $changelogFile = Join-Path $repoRoot 'CHANGELOG.md'
 $ciConfig      = Join-Path $repoRoot 'delphici-test.json'
 $demoProject   = 'projects\NullableDemo\NullableDemo.dpr'
 $tag           = "v$Version"
+
+# The consumer-facing archive: only what the README's install step asks you to add to
+# a search path, plus the licence and the usage guide. The `source/` folder is kept
+# rather than flattened, because the install step names that directory and both the
+# demo and the test project reference '..\..\source\radNullable.pas'.
+$archiveName     = "radNullableTypes-$tag-source.zip"
+$archivePaths    = @('source', 'LICENSE', 'README.md')
+$archiveExpected = @(
+  'source/radNullable.pas'
+  'source/radNullable.Rtti.pas'
+  'source/radNullable.Info.pas'
+  'LICENSE'
+  'README.md'
+)
 
 # The namespace list every XE2-and-later toolchain needs so flat RTL unit names
 # (SysUtils, Windows, ...) resolve against the namespaced RTL.
@@ -406,7 +424,8 @@ The regenerated coverage badge differs from the one committed at HEAD.
         "origin  (tag: $tag  message: '$tagMsg')",
         "Create signed tag, push, and create the GitHub release")) {
 
-    $notesFile = Join-Path ([System.IO.Path]::GetTempPath()) "radnt-notes-$Version.md"
+    $notesFile   = Join-Path ([System.IO.Path]::GetTempPath()) "radnt-notes-$Version.md"
+    $archiveFile = Join-Path ([System.IO.Path]::GetTempPath()) $archiveName
     $pushed = $false
 
     try {
@@ -421,10 +440,57 @@ The regenerated coverage badge differs from the one committed at HEAD.
       $pushed = $true
       Write-Ok "tag pushed"
 
+      # ---------------------------------------------------------------------
+      # Build the consumer-facing source archive FROM THE TAG
+      # ---------------------------------------------------------------------
+      # git archive, not Compress-Archive over the working tree: this reads the
+      # tagged commit, so the archive matches the tag by construction rather than by
+      # assuming the tree is clean. It must run after the tag exists.
+      #
+      # GitHub's own auto-generated archives hold the whole repository -- the DUnitX
+      # test project, the demo, tools, brand assets, coverage artifacts. This one
+      # holds only what the README's install step asks you to add to a search path.
+      #
+      # Note: git archive honours `export-ignore` in .gitattributes. None is set
+      # today; adding one later would silently change what ships here.
+
+      # --output= rather than -o: Invoke-Git has CmdletBinding, so PowerShell tries to
+      # bind a bare -o as a common parameter and fails with "ambiguous: -OutVariable,
+      # -OutBuffer" before git ever sees it. git's long form sidesteps the parser.
+      # Splatted as a flat array: passing $archivePaths as one argument binds it to
+      # Invoke-Git's [string[]] ValueFromRemainingArguments parameter as a SINGLE
+      # joined string, and git then reports pathspec 'source LICENSE README.md' did
+      # not match any files. Splatting makes each element its own argument.
+      Write-Step "Building $archiveName from the tag..."
+      Remove-Item -LiteralPath $archiveFile -ErrorAction SilentlyContinue
+      $archiveArgs = @('archive', '--format=zip', "--output=$archiveFile", $tag) + $archivePaths
+      Invoke-Git @archiveArgs | Out-Null
+
+      if (-not (Test-Path -LiteralPath $archiveFile)) {
+        Fail "git archive produced no file at $archiveFile."
+      }
+
+      # Assert the contents. A wrong path argument yields an EMPTY zip, and
+      # gh release create would attach it without complaint -- publishing a release
+      # whose only focused asset is useless.
+      Add-Type -AssemblyName System.IO.Compression.FileSystem
+      $zip = [System.IO.Compression.ZipFile]::OpenRead($archiveFile)
+      try {
+        $entries = @($zip.Entries | ForEach-Object { $_.FullName })
+      } finally {
+        $zip.Dispose()
+      }
+
+      $missing = @($archiveExpected | Where-Object { $entries -notcontains $_ })
+      if ($missing.Count -gt 0) {
+        Fail "The archive is missing expected entries: $($missing -join ', ')`n       It contains: $(if ($entries) { $entries -join ', ' } else { '(nothing)' })"
+      }
+      Write-Ok "archive contains all $($archiveExpected.Count) expected entries"
+
       Write-Step "Creating the GitHub release..."
-      & gh release create $tag --title $tag --notes-file $notesFile
+      & gh release create $tag --title $tag --notes-file $notesFile $archiveFile
       if ($LASTEXITCODE -ne 0) { Fail "gh release create failed (exit $LASTEXITCODE)." }
-      Write-Ok "GitHub release created"
+      Write-Ok "GitHub release created with $archiveName attached"
 
       Write-Host ""
       Write-Host "Released: $tag" -ForegroundColor Green
@@ -447,7 +513,14 @@ The regenerated coverage badge differs from the one committed at HEAD.
         Write-Host "  The tag WAS pushed. To remove it from origin:" -ForegroundColor Yellow
         Write-Host "    git push origin --delete $tag" -ForegroundColor Yellow
         Write-Host "  Or keep it and create the release by hand:" -ForegroundColor Yellow
-        Write-Host "    gh release create $tag --title $tag --notes-file `"$notesFile`"" -ForegroundColor Yellow
+        if (Test-Path -LiteralPath $archiveFile) {
+          Write-Host "    gh release create $tag --title $tag --notes-file `"$notesFile`" `"$archiveFile`"" -ForegroundColor Yellow
+          Write-Host "  (the archive was built and is kept at the path above)" -ForegroundColor Yellow
+        } else {
+          Write-Host "    gh release create $tag --title $tag --notes-file `"$notesFile`"" -ForegroundColor Yellow
+          Write-Host "  The archive was NOT built. To produce it:" -ForegroundColor Yellow
+          Write-Host "    git archive --format=zip --output=`"$archiveFile`" $tag $($archivePaths -join ' ')" -ForegroundColor Yellow
+        }
       } else {
         Write-Host "  Verify origin has no partial push:" -ForegroundColor Yellow
         Write-Host "    git ls-remote --tags origin refs/tags/$tag" -ForegroundColor Yellow
@@ -456,14 +529,23 @@ The regenerated coverage badge differs from the one committed at HEAD.
       throw
 
     } finally {
-      if (-not $pushed) { Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue }
+      # Kept when a push succeeded but a later step failed: the recovery text above
+      # points at both files so the release can be finished by hand.
+      if (-not $pushed) {
+        Remove-Item -LiteralPath $notesFile   -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $archiveFile -ErrorAction SilentlyContinue
+      }
     }
 
   } else {
-    Write-Host "  WhatIf: would create a signed tag, push it, and create the GitHub release" -ForegroundColor Yellow
-    Write-Host "    Tag    : $tag" -ForegroundColor Yellow
-    Write-Host "    Message: $tagMsg" -ForegroundColor Yellow
-    Write-Host "    Notes  : the '## v$Version' section of CHANGELOG.md, shown above" -ForegroundColor Yellow
+    Write-Host "  WhatIf: would create a signed tag, push it, build the source archive, and create the GitHub release" -ForegroundColor Yellow
+    Write-Host "    Tag     : $tag" -ForegroundColor Yellow
+    Write-Host "    Message : $tagMsg" -ForegroundColor Yellow
+    Write-Host "    Notes   : the '## v$Version' section of CHANGELOG.md, shown above" -ForegroundColor Yellow
+    Write-Host "    Archive : $archiveName" -ForegroundColor Yellow
+    foreach ($e in $archiveExpected) {
+      Write-Host "              $e" -ForegroundColor Yellow
+    }
     Write-Host ""
   }
 
