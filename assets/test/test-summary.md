@@ -22,5 +22,5 @@
 
 ---
 
-Generated from NUnit2 results by `delphi-test 0.1.0`.
+Generated from NUnit2 results by `delphi-test 0.1.5`.
 

@@ -10,8 +10,8 @@
   "pipeline": [
     {
       "action": "Clean",
-      "level": "Deep",
-      "outputLevel": "Quiet",
+      "level": "deep",
+      "outputLevel": "quiet",
       "includeFilePattern": [
         "*.res"
       ],
@@ -41,17 +41,15 @@
       ]
     },
     {
-      "action": "Run",
+      "action": "Test",
       "timeoutSeconds": 120,
       "jobs": [
         {
           "name": "Tests",
           "execute": "./test/Win64/Debug/radNullable.Tests.exe",
-          "arguments": [
-            "-b",
-            "-l:Warning",
-            "-cm:Quiet"
-          ]
+          "arguments": "-b -l:Warning -cm:Quiet",
+          "badge": "assets/test/test-badge.svg",
+          "summary": "assets/test/test-summary.md"
         }
       ]
     },
