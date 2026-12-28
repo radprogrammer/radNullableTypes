@@ -22,6 +22,18 @@
       ]
     },
     {
+      "action": "Format",
+      "engine": "radFormatter",
+      "check": false,
+      "outputLevel": "summary",
+      "jobs": [
+        {
+          "name": "Source format",
+          "path": ["source"]
+        }
+      ]
+    },
+    {
       "action": "Build",
       "engine": "MSBuild",
       "toolchain": {

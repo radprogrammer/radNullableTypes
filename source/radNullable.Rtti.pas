@@ -804,50 +804,50 @@ begin
     are caught; an ENullableConversion raised inside the case passes straight through. }
   try
     case ATypeInfo^.Kind of
-    tkInteger:
-      Result := TJSONNumber.Create(AValue.AsInt64);
-
-    tkInt64:
-      { UInt64 goes through its decimal text. TJSONNumber has no UInt64
-        constructor, so the value would otherwise bind to the Double overload
-        and lose precision above 2^53. }
-      if IsUnsigned64(ATypeInfo) then
-        Result := TJSONNumber.Create(UIntToStr(AValue.AsUInt64))
-      else
+      tkInteger:
         Result := TJSONNumber.Create(AValue.AsInt64);
 
-    tkFloat:
-      if ATypeInfo = System.TypeInfo(TDateTime) then
-        Result := TJSONString.Create(DateToISO8601(AValue.AsExtended, FDateTimesAreUTC))
-      else if ATypeInfo = System.TypeInfo(TDate) then
-        Result := TJSONString.Create(FormatDateTime('yyyy"-"mm"-"dd', AValue.AsExtended))
-      else if ATypeInfo = System.TypeInfo(TTime) then
-        Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
-      else if ATypeInfo = System.TypeInfo(Currency) then
-        { Currency is a fixed-point 4-decimal scaled Int64. TJSONNumber has no
+      tkInt64:
+        { UInt64 goes through its decimal text. TJSONNumber has no UInt64
+        constructor, so the value would otherwise bind to the Double overload
+        and lose precision above 2^53. }
+        if IsUnsigned64(ATypeInfo) then
+          Result := TJSONNumber.Create(UIntToStr(AValue.AsUInt64))
+        else
+          Result := TJSONNumber.Create(AValue.AsInt64);
+
+      tkFloat:
+        if ATypeInfo = System.TypeInfo(TDateTime) then
+          Result := TJSONString.Create(DateToISO8601(AValue.AsExtended, FDateTimesAreUTC))
+        else if ATypeInfo = System.TypeInfo(TDate) then
+          Result := TJSONString.Create(FormatDateTime('yyyy"-"mm"-"dd', AValue.AsExtended))
+        else if ATypeInfo = System.TypeInfo(TTime) then
+          Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
+        else if ATypeInfo = System.TypeInfo(Currency) then
+          { Currency is a fixed-point 4-decimal scaled Int64. TJSONNumber has no
           Currency constructor, so AsCurrency would bind to the Double overload
           and lose the exact decimal value. Emit its exact text instead. }
-        Result := TJSONNumber.Create(CurrToStr(AValue.AsCurrency, TFormatSettings.Invariant))
-      else
-        Result := TJSONNumber.Create(AValue.AsExtended);
+          Result := TJSONNumber.Create(CurrToStr(AValue.AsCurrency, TFormatSettings.Invariant))
+        else
+          Result := TJSONNumber.Create(AValue.AsExtended);
 
-    tkEnumeration:
-      if IsBooleanType(ATypeInfo) then
-        Result := TJSONBool.Create(AValue.AsBoolean)
-      else
-        { Intentional default: emit the raw Delphi identifier as the wire name.
+      tkEnumeration:
+        if IsBooleanType(ATypeInfo) then
+          Result := TJSONBool.Create(AValue.AsBoolean)
+        else
+          { Intentional default: emit the raw Delphi identifier as the wire name.
           Callers whose wire name cannot be a legal identifier map it in their
           serializer; there is no generic-correct transform here. See #10. }
-        Result := TJSONString.Create(GetEnumName(ATypeInfo, AValue.AsOrdinal));
+          Result := TJSONString.Create(GetEnumName(ATypeInfo, AValue.AsOrdinal));
 
-    tkString, tkLString, tkWString, tkUString, tkChar, tkWChar:
-      Result := TJSONString.Create(AValue.AsString);
+      tkString, tkLString, tkWString, tkUString, tkChar, tkWChar:
+        Result := TJSONString.Create(AValue.AsString);
 
-    tkRecord:
-      if ATypeInfo = System.TypeInfo(TGUID) then
-        Result := TJSONString.Create(AValue.AsType<TGUID>.ToString)
-      else
-        raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; encode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
+      tkRecord:
+        if ATypeInfo = System.TypeInfo(TGUID) then
+          Result := TJSONString.Create(AValue.AsType<TGUID>.ToString)
+        else
+          raise ENullableConversion.CreateFmt('No JSON mapping for record type %s; encode it with your serializer instead', [TypeNameOf(ATypeInfo)]);
     else
       raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
     end;
