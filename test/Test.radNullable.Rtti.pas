@@ -89,6 +89,13 @@ type
       as a present empty value instead of being rejected. }
     [Test] procedure JSONToValueRejectsContainersForScalarTargets;
     [Test] procedure RejectedDecodePreservesExistingValue;
+
+    { #31. IsBooleanType accepts ByteBool / WordBool / LongBool as well as Boolean, and
+      those three represent True as all-bits-set rather than 1. The decoder stored
+      Ord(True), so a round-tripped value tested as true but compared unequal to the
+      original. }
+    [Test] procedure JsonRoundTripExtendedBooleans;
+    [Test] procedure DecodedBooleanUsesTheTypesOwnTrue;
   end;
 
 implementation
@@ -1280,6 +1287,106 @@ begin
     Assert.AreEqual('original', LTri.Value, 'a rejected decode must not overwrite the tri-state');
   finally
     LObj.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonRoundTripExtendedBooleans;
+var
+  LBool: TNullable<Boolean>;
+  LByte: TNullable<ByteBool>;
+  LWord: TNullable<WordBool>;
+  LLong: TNullable<LongBool>;
+  J: TJSONValue;
+begin
+  { The contract this pins is EQUALITY across the round trip, which is the core guarantee
+    (I-5) and the thing that was broken: the wire form was always correct, so asserting
+    only `wire = true` passed throughout the defect. }
+
+  LBool := True;
+  J := TNullableRtti.ToJSON<Boolean>(LBool);
+  try
+    Assert.IsTrue(LBool.Equals(TNullableRtti.FromJSON<Boolean>(J)), 'Boolean must round-trip equal');
+  finally
+    J.Free;
+  end;
+
+  LByte := True;
+  J := TNullableRtti.ToJSON<ByteBool>(LByte);
+  try
+    Assert.IsTrue(J is TJSONBool, 'ByteBool must map to a JSON bool');
+    Assert.IsTrue(LByte.Equals(TNullableRtti.FromJSON<ByteBool>(J)), 'ByteBool must round-trip equal');
+  finally
+    J.Free;
+  end;
+
+  LWord := True;
+  J := TNullableRtti.ToJSON<WordBool>(LWord);
+  try
+    Assert.IsTrue(LWord.Equals(TNullableRtti.FromJSON<WordBool>(J)), 'WordBool must round-trip equal');
+  finally
+    J.Free;
+  end;
+
+  LLong := True;
+  J := TNullableRtti.ToJSON<LongBool>(LLong);
+  try
+    Assert.IsTrue(LLong.Equals(TNullableRtti.FromJSON<LongBool>(J)), 'LongBool must round-trip equal');
+  finally
+    J.Free;
+  end;
+
+  // False must survive too -- it is 0 in every one of the four types.
+  LLong := False;
+  J := TNullableRtti.ToJSON<LongBool>(LLong);
+  try
+    Assert.IsTrue(LLong.Equals(TNullableRtti.FromJSON<LongBool>(J)), 'LongBool False must round-trip equal');
+  finally
+    J.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.DecodedBooleanUsesTheTypesOwnTrue;
+var
+  LJSON: TJSONBool;
+
+  { Compares the decoded ordinal against the one the COMPILER produces for that type,
+    rather than against a literal. A literal -1 here would re-state the implementation
+    instead of checking it, and would go stale if a compiler ever changed the convention. }
+  procedure AssertCanonical(ATypeInfo: PTypeInfo; AExpected: Int64; const AName: string);
+  var
+    LDecoded: Int64;
+  begin
+    LDecoded := TNullableRtti.JSONToValue(ATypeInfo, LJSON).AsOrdinal;
+    Assert.IsTrue(LDecoded = AExpected,
+      Format('%s: decoded True must be the ordinal the compiler uses (%d), got %d',
+             [AName, AExpected, LDecoded]));
+  end;
+
+begin
+  { Equality alone is not a sufficient guard. The RTL comparer for these types is bitwise,
+    so equality catches today's defect -- but a future change that made the comparer
+    semantic would let a wrong representation pass unnoticed while still being wrong on
+    the wire for anything that reads the bits (a Windows BOOL handed to an API, a record
+    compared with Move/CompareMem). Assert the representation directly. }
+  LJSON := TJSONBool.Create(True);
+  try
+    AssertCanonical(TypeInfo(Boolean),  TValue.From<Boolean>(True).AsOrdinal,  'Boolean');
+    AssertCanonical(TypeInfo(ByteBool), TValue.From<ByteBool>(True).AsOrdinal, 'ByteBool');
+    AssertCanonical(TypeInfo(WordBool), TValue.From<WordBool>(True).AsOrdinal, 'WordBool');
+    AssertCanonical(TypeInfo(LongBool), TValue.From<LongBool>(True).AsOrdinal, 'LongBool');
+  finally
+    LJSON.Free;
+  end;
+
+  // And False is 0 everywhere, which the fix must not have disturbed.
+  LJSON := TJSONBool.Create(False);
+  try
+    AssertCanonical(TypeInfo(Boolean),  0, 'Boolean False');
+    AssertCanonical(TypeInfo(ByteBool), 0, 'ByteBool False');
+    AssertCanonical(TypeInfo(WordBool), 0, 'WordBool False');
+    AssertCanonical(TypeInfo(LongBool), 0, 'LongBool False');
+  finally
+    LJSON.Free;
   end;
 end;
 

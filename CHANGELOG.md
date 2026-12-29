@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.62.0
+- Fix: `TNullable<ByteBool>`, `TNullable<WordBool>` and `TNullable<LongBool>` now survive a JSON round-trip with equality intact. `IsBooleanType` accepts all four Boolean types, but the extended three represent True as all-bits-set rather than 1, and the decoder stored `Ord(True)` -- producing a value that tested as true while comparing unequal to the original, which breaks the core equality guarantee (I-5). The decoder now asks the compiler for the requested type's own representation instead of assuming, so this cannot drift if the convention ever changes. The wire form was always correct, which is why a test asserting only the emitted JSON passed throughout; the new tests assert equality AND the decoded representation. Plain `Boolean` is unchanged.
+[#31](https://github.com/radprogrammer/radNullableTypes/issues/31)
+
 ## v0.7.61.0
 - Docs: both README JSON examples demonstrated an ownership bug and are corrected. The compile-time example read `J` after `J.Free` (and never declared `Age`); the runtime tri-state example invited the reader to uncomment `AddPair` while keeping a `finally` that freed the same child, which hands the parent a dangling reference and frees it twice. Both were reproduced at runtime before the fix -- the first surfaced as a bogus `ENullableConversion` off freed memory, the second as an access violation -- and the corrected runtime example now matches `projects/NullableDemo`, which had the right pattern all along. The collections example also created a dictionary and a list it never freed. Every Pascal snippet in the README is now compiled, and the runnable ones execute under leak reporting.
 [#34](https://github.com/radprogrammer/radNullableTypes/issues/34)

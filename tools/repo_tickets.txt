@@ -1161,9 +1161,10 @@ Key points the raw test failure does not show:
    same applies through the supplied comparer, which routes to the record members.
 3. Optimization is irrelevant -- Debug and Release both fault at the same site.
 4. Version-scoped: 11 Alexandria, 12 Athens and 13 Florence Win32 all run the same
-   driver to completion. 10.4 Win64 could not be checked locally (the portable 10.4
-   toolchain carries no `dcc64`), but the review's 10.4 Win64 suite run passed this
-   fixture, so treat it as Win32-only pending confirmation.
+   driver to completion. 10.4 Win64 was later confirmed directly -- the portable 10.4
+   toolchain DOES ship `dcc64.exe`, in `bin\` rather than `bin64\` (see #35) -- and the
+   suite runs there 102/105 with no access violation, so Win32-only is now measured
+   rather than inferred.
 5. The AV escapes a `try/except` placed around the call inside the generic method, which
    points at corrupted stack state rather than an ordinary raised exception.
 
@@ -1592,6 +1593,7 @@ Acceptance criteria:
 ---
 Title: LongBool, WordBool and ByteBool do not survive a JSON round-trip
 Issue: #31
+Status: closed
 Labels: bug
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently root-caused in this
@@ -1861,8 +1863,28 @@ fork's `Source` directory on the unit search path. Verified in this session:
 
 That compiles clean (0 warnings) and produces a runnable test exe, so the only real
 obstacle is that the DUnitX fork path is a local checkout the gate must be told about.
-Note the portable 10.4 toolchain carries no `dcc64`, so 10.4 Win64 cannot be covered this
-way -- record that limitation rather than letting the matrix silently imply it.
+
+CORRECTION -- the full 8-combination matrix IS reachable. An earlier revision of this
+ticket said the portable 10.4 toolchain carries no `dcc64` and that 10.4 Win64 therefore
+had to be recorded as a permanent limitation. That was wrong, and it came from trusting
+the build module's error message instead of looking in the toolchain. 10.4 Sydney DOES
+ship `dcc64.exe` -- in `bin\`, not `bin64\` -- and `lib\win64\{debug,release}` is present.
+In the 10.4 and 11 era every cross-compiler lives in `bin\`, and `bin64\` holds the Win64
+BPLs (`DUnitXRuntime270.bpl`, the DBX drivers, ...). Delphi 12 moved `dcc64` into
+`bin64\`. `Invoke-DelphiBuild -BuildEngine DCCBuild` assumes the 12-era layout
+unconditionally, which is why it reported "DCC compiler not found:
+...\rad-buildfiles-d27.10.4-Sydney\bin64\dcc64.exe". Filed against delphi-dccbuild, whose
+`Get-CompilerBinFolder` maps any `*64` compiler name to `bin64` with no per-era check.
+
+Invoking `<root>\bin\dcc64.exe` directly, both previously "unreachable" combinations run:
+
+    Delphi 10.4  Win64   102/105 passed, 0 leaked -- and NO access violation
+    Delphi 11    Win64   104/105 passed, 0 leaked
+
+Remaining failures on both are only #25 and #27. So this ticket covers 8 of 8, not 6 of 8,
+and 10.4 Win64 independently confirms that #23's padding workaround was correctly scoped
+to Win32. Until the delphi-dccbuild fix lands, the gate must either resolve the compiler
+per era itself or invoke `bin\dcc64.exe` directly for 10.4 and 11.
 
 Scope:
 1. Run the suite on every combination a portable toolchain can build, plus the installed
@@ -1884,8 +1906,9 @@ Implementation notes:
   wrong-kind test on 12 -- those are the three combinations that currently catch real bugs.
 
 Acceptance criteria:
-- [ ] The suite executes on 10.4 Win32, 11 Win32/Win64, 12 Win32/Win64 and 13 Win32/Win64
-- [ ] The 10.4 Win64 gap is documented with its reason rather than silently omitted
+- [ ] The suite executes on all EIGHT combinations -- 10.4, 11, 12 and 13, Win32 and Win64
+- [ ] 10.4 and 11 Win64 resolve `dcc64.exe` from `bin\`, not `bin64\`, and a future
+      delphi-dccbuild fix does not silently change which compiler is used
 - [ ] `tools/tag-release.ps1` runs tests cross-version, not only the demo compile
 - [ ] A failing combination fails the release gate
 - [ ] The test badge summary names the toolchain(s) and platform(s) the result covers
@@ -2134,3 +2157,179 @@ Acceptance criteria:
 - [ ] README links the DUnitX fork and the demo
 - [ ] README and I-5 name the .NET API whose ordering is mirrored, and the distinction
       from C# lifted relational operators
+---
+Title: Compile and run the README's Pascal examples from a verifier, so example code cannot rot again
+Issue: #40
+Labels: enhancement, docs, infra, test
+Body:
+#34 fixed three ownership defects in the README's examples: a read after `J.Free`, a
+double free the text actively invited the reader to create by uncommenting `AddPair`, and
+a dictionary and list that were never freed. All three had shipped, and the root cause is
+structural rather than careless -- NOTHING in this repository compiles or runs the README.
+`delphici-test.json` does not reference `projects/` at all, and `tools/tag-release.ps1`
+compiles exactly one hardcoded path (`$demoProject`, the demo). Example code is the only
+Pascal in the repo with no build behind it, which is why it was also the only Pascal with
+a use-after-free in it.
+
+Add a verifier that extracts the fenced Pascal blocks from README.md, compiles every one,
+and RUNS the ones that can run, under leak reporting.
+
+DECIDED, and the reasoning is worth keeping: this does NOT become a project under
+`projects/`. A `projects/ReadmeExamples/` folder would hold COPIES of the snippets, which
+converts "the README is never compiled" into "the README can silently diverge from the
+compiled copies" -- worse, because it looks covered. A mirror project would have compiled
+cleanly while the README still said `J.Free` before the read. The verifier must consume
+the README text itself so drift is impossible by construction. `projects/` is for things a
+consumer runs (and each needs its own README under the house rule); a CI check belongs in
+`tools/`.
+
+Scope:
+
+1. `tools/Test-ReadmeSnippets.ps1`. Extracts every ```pascal block from README.md, wraps
+   each into a compilable program, compiles it, and runs the runnable ones. Anchors paths
+   to `$PSScriptRoot`, not the cwd.
+
+2. Annotate the blocks IN THE README, not in a table inside the script. A prototype
+   harness carried a block-number -> context map in the script, which is its own drift
+   risk: add a snippet and every later number shifts. Put the classification next to the
+   snippet instead, e.g. an HTML comment the rendered page does not show:
+
+       <!-- snippet: body -->
+       ```pascal
+       var
+         Age: TNullable<Integer>;
+       ...
+       ```
+
+   An UNANNOTATED block must be a hard ERROR, never a skip. That is the whole point: the
+   check has to fail closed, so adding a snippet forces the author to classify it rather
+   than silently dropping out of coverage.
+
+3. Three block kinds are needed; this is measured against the README as it stands, not
+   guessed:
+   - `uses`  -- the block IS a uses clause (the Installation example). Compile as a bare
+     program with that clause.
+   - `body`  -- `var ... begin ... end;`, sometimes with its own `uses` clause inside that
+     has to become the program's uses clause. Six of the nine current blocks.
+   - `stmts` -- bare statements needing declarations supplied (the one-line comparer
+     excerpt; the runtime tri-state example, which needs `AInfo`, `AInstance`,
+     `aParentObject` and `J`). The annotation carries the declarations.
+
+Gotchas already measured, so they do not have to be rediscovered:
+
+- The README uses a bare `...` as a PROSE placeholder, e.g.
+  `if Age.TryGetValue(V) then ...` with no trailing semicolon. A naive extractor fails
+  with E2029 / E2066. Substitute a real statement INCLUDING the semicolon. Do not "fix"
+  the README to suit the tool -- the ellipsis is correct documentation.
+- COMPILING IS NOT ENOUGH, and this is the part that earns the ticket. A double free
+  compiles perfectly. The #34 double free was only observable by RUNNING the example:
+  it raised an access violation when the parent was destroyed, and the leak in the
+  collections example only appeared under `ReportMemoryLeaksOnShutdown`. The runnable
+  blocks must execute, with leak reporting on.
+- The verifier needs a CONTROL that deliberately FAILS. During #34 the clean runs were
+  only meaningful because the leak detector was first proven to fire, by running the
+  pre-fix collections snippet and confirming it reported the leaked `TDictionary`.
+  Without that, "no leak output" is indistinguishable from "no detector". Carry a known-
+  leaking and a known-crashing fixture and assert both are caught, the same way
+  `tools/Test-CommitBat.ps1`-style self-tests work in sibling repos.
+- Fragment blocks legitimately emit W1036 "might not have been initialized" for the
+  declarations the annotation supplies. Those are harness artifacts, not README defects,
+  so a blanket "warnings are failures" rule will fire on correct examples. Decide per
+  block (an annotation flag) or suppress narrowly -- do not disable warnings wholesale,
+  and do not let that decision quietly hide a real warning in a `body` block.
+
+4. Wire it in. At minimum the release gate, since a broken example shipping in a release
+   is the case that matters; preferably `delphici-test.json` too, so it runs every time.
+   Note the gate's cross-version step compiles ONE hardcoded `.dpr` today, so adding this
+   means touching that step rather than inheriting it.
+
+Out of scope: checking the non-Pascal fenced blocks (the `DCC_Define` shell snippet is
+#39's problem), and rewriting the README's prose.
+
+Acceptance criteria:
+- [ ] `tools/Test-ReadmeSnippets.ps1` exists, anchors its paths to `$PSScriptRoot`, and
+      compiles every ```pascal block in README.md
+- [ ] Runnable blocks are EXECUTED with `ReportMemoryLeaksOnShutdown` enabled, and a leak
+      or a crash fails the run
+- [ ] Block classification lives in the README as an annotation, and an unannotated block
+      fails the run rather than being skipped
+- [ ] A deliberately leaking fixture and a deliberately crashing fixture are both shown to
+      be CAUGHT, so a passing run is known to mean something
+- [ ] The `...` prose placeholder is handled by the tool, with the README unchanged
+- [ ] Re-running against the current README passes, and reverting any one of the three #34
+      fixes makes it fail -- verified, not assumed
+- [ ] Wired into the release gate, and into `delphici-test.json` if the runtime cost allows
+- [ ] The decision NOT to mirror the snippets into `projects/` is recorded in the script
+      header, so it is not revisited by someone who only sees the duplication
+---
+Title: TNullable<T> equality for ByteBool / WordBool / LongBool diverges from Delphi's own = operator
+Issue: #41
+Labels: bug, design
+Body:
+Raised by the implementation note on #31, which asked whether the comparison itself needed
+attention once the decoder was fixed. Measured, and it does -- but the answer is a contract
+decision rather than an obvious fix, so it is filed rather than folded into #31.
+
+`IsBooleanType` accepts `Boolean`, `ByteBool`, `WordBool` and `LongBool`. The latter three
+represent True as all-bits-set (-1), but any non-zero value is semantically true, and
+Delphi's own `=` operator for those types honours that. `TEqualityComparer<T>.Default`
+does not -- it compares them bitwise. Measured on 13 Florence Win32 with values built at
+RUNTIME (constants are folded by the compiler and make this look fine, which is worth
+knowing before anyone re-tests it):
+
+    runtime ordinals: LMinus1=-1  LPlus1=1
+    native operator                                   -> TRUE
+    TEqualityComparer<LongBool>.Default.Equals(-1, 1)  -> FALSE
+    TNullable<LongBool>.Equals across representations  -> FALSE
+
+So `TNullable<LongBool>` reports two semantically-equal values as unequal, where the bare
+`LongBool` would report them equal. That contradicts the spirit of I-5, which exists to
+give the nullable the same equality the underlying value has.
+
+Where a non-canonical value realistically comes from, now that #31 made this unit's own
+decoder produce the canonical form: anything outside the library. The Windows API
+convention is `BOOL = 1` for TRUE, so a field populated from `GetWindowLong`,
+`IsWindowVisible`, an ODBC/OLE DB driver or an FFI boundary holds 1, and comparing it to a
+value this library decoded (-1) now returns False. `CompareTo`, `GetHashCode` and
+dictionary keying inherit the same split, so such a value is also a different dictionary
+key from its own semantic equal.
+
+Decision required -- do not patch silently:
+
+1. Special-case the Boolean family in `TNullable<T>.Equals` / `CompareTo` / `GetHashCode`
+   so any non-zero compares equal to any other non-zero, matching the language operator.
+   Correct, but it puts type-specific behaviour into the core unit, which currently
+   delegates ALL comparison to `TEqualityComparer<T>.Default` / `TComparer<T>.Default` by
+   design (I-5, I-8). It also needs `System.TypInfo` usage in the comparison path, and it
+   makes the hash agree with the new equality rather than with the RTL's.
+
+2. Normalise on the way IN -- have the implicit conversion and `Value` setter canonicalise
+   a Boolean-family value. Cheaper to reason about, but it silently rewrites a value the
+   caller supplied, which is worse than the current surprise, and it cannot fix a record
+   populated by RTTI or a direct field write through the bridge.
+
+3. Document the limitation and leave it. Honest, and defensible on the grounds that the
+   library now never produces a non-canonical value itself. Would need a note on I-5 and
+   on `IsBooleanType`.
+
+Option 1 is the only one that actually makes the nullable behave like the value it wraps;
+option 3 is the cheapest. Whichever is chosen, equality, ordering and hashing must be
+decided TOGETHER -- changing equality alone leaves the hash inconsistent with it, which is
+worse than the present state.
+
+Explicitly NOT a regression from #31: that ticket fixed the decoder so this unit's own
+round trip is equality-preserving, which is the case a consumer hits normally. This ticket
+is about values arriving from elsewhere, and the behaviour predates #31 unchanged.
+
+Acceptance criteria:
+- [ ] A decision is recorded on I-5 (and I-8 if ordering/hashing change) with its reasoning,
+      before any code change
+- [ ] If the behaviour changes: two non-zero values of `ByteBool` / `WordBool` / `LongBool`
+      compare equal, hash equal, and compare 0 through `CompareTo`, on all four supported
+      versions
+- [ ] If the limitation is kept: it is documented on I-5 and next to `IsBooleanType`, and a
+      test pins the behaviour so it is deliberate rather than incidental
+- [ ] Tests build the operands at RUNTIME, not as constants -- a constant-folded test
+      passes regardless of the behaviour and proves nothing
+- [ ] Plain `Boolean` comparison is unchanged either way
+- [ ] The #31 round-trip guarantee still holds

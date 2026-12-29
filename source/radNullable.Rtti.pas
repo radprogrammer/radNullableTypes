@@ -125,6 +125,7 @@ type
     class function StringText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean; static;
     class function ScalarText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
+    class function BooleanOrdinal(ATypeInfo: PTypeInfo; AValue: Boolean): Int64; static;
   public
     /// <summary>
     ///   Describes a type, returning a record whose IsNullable is False when
@@ -925,6 +926,38 @@ begin
   Result := AJSON.Value;
 end;
 
+class function TNullableRtti.BooleanOrdinal(ATypeInfo: PTypeInfo; AValue: Boolean): Int64;
+begin
+  { The ordinal that represents AValue in the REQUESTED Boolean type. The four types
+    IsBooleanType accepts do not agree on True: the standard Boolean uses 1, while
+    ByteBool / WordBool / LongBool use all-bits-set, matching the Windows BOOL and
+    VARIANT_BOOL convention. Storing Ord(True) = 1 into a LongBool field therefore
+    produced a value that TESTS as true but is not the one the compiler builds, so an
+    encode/decode round trip came back unequal and broke the core equality guarantee
+    (I-5) -- `TEqualityComparer<T>.Default` compares these types bitwise, unlike Delphi's
+    own `=` operator, which treats any non-zero as true (#31).
+
+    The representation is asked of the compiler rather than written as a literal -1, so
+    this cannot drift if a future compiler changes the convention. Verified identical on
+    10.4 Sydney and 13 Florence. False is 0 in every one of them. }
+  if not AValue then
+    Exit(0);
+
+  if ATypeInfo = System.TypeInfo(Boolean) then
+    Result := TValue.From<Boolean>(True).AsOrdinal
+  else if ATypeInfo = System.TypeInfo(ByteBool) then
+    Result := TValue.From<ByteBool>(True).AsOrdinal
+  else if ATypeInfo = System.TypeInfo(WordBool) then
+    Result := TValue.From<WordBool>(True).AsOrdinal
+  else if ATypeInfo = System.TypeInfo(LongBool) then
+    Result := TValue.From<LongBool>(True).AsOrdinal
+  else
+    { Unreachable while IsBooleanType gates every caller, and typed ENullableConversion
+      rather than left to fall through, so a fifth Boolean type added to IsBooleanType
+      without updating this function fails loudly instead of silently decoding as 1. }
+    raise ENullableConversion.CreateFmt('No Boolean representation known for %s', [TypeNameOf(ATypeInfo)]);
+end;
+
 class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue;
 var
   LText: string;
@@ -1035,7 +1068,10 @@ begin
 
     tkEnumeration:
       if IsBooleanType(ATypeInfo) then
-        Result := TValue.FromOrdinal(ATypeInfo, Ord(BooleanOf(ATypeInfo, AJSON)))
+        { BooleanOrdinal, not Ord(): the extended Boolean types do not represent True as
+          1, so Ord() produced a value that tested as true but compared unequal to the
+          original after a round trip (#31). }
+        Result := TValue.FromOrdinal(ATypeInfo, BooleanOrdinal(ATypeInfo, BooleanOf(ATypeInfo, AJSON)))
       else
       begin
         LText := StringText(ATypeInfo, AJSON);
