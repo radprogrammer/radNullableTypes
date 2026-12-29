@@ -127,13 +127,28 @@ begin
   // Cached singletons on the generic -- repeated calls return the same instance:
   Dict := TDictionary<TNullable<string>, Integer>.Create(
     TNullableComparer<string>.DefaultEquality);
+  try
+    Dict.Add('alpha', 1);
+    Dict.Add(NullValue, 0);   // null is a perfectly good key
+  finally
+    Dict.Free;
+  end;
 
   // Ordering (null sorts below every value) for sorted collections:
   Sorted := TList<TNullable<Integer>>.Create(
     TNullableComparer<Integer>.DefaultOrdering);
-  // ...
+  try
+    Sorted.Add(7);
+    Sorted.Add(NullValue);
+    Sorted.Sort;              // null sorts first
+  finally
+    Sorted.Free;
+  end;
 end;
 ```
+
+The comparers themselves are shared, cached singletons released at unit finalization --
+you never own or free one. The collection is yours, as always.
 
 For the scalar types there are named equality-comparer accessors mirroring the alias
 set -- `NullableStringComparer`, `NullableBooleanComparer`, `NullableIntegerComparer`,
@@ -144,6 +159,7 @@ set -- `NullableStringComparer`, `NullableBooleanComparer`, `NullableIntegerComp
 
 ```pascal
 Dict := TDictionary<TNullableString, Integer>.Create(NullableStringComparer);
+// ... then free Dict as above -- the comparer is shared and is not yours to free
 ```
 
 (`TNullableComparer<T>.Create` still works if you want a fresh, independent instance.)
@@ -218,16 +234,18 @@ uses
   System.JSON, radNullable, radNullable.Rtti;
 
 var
+  Age: TNullable<Integer>;
   J: TJSONValue;
 begin
-  J := TNullableRtti.ToJSON<Integer>(Age);   // TJSONNull when null
+  Age := 42;
+
+  J := TNullableRtti.ToJSON<Integer>(Age);     // TJSONNull when null
   try
-    // ...
+    // You own J, so every read of it belongs inside this block.
+    Age := TNullableRtti.FromJSON<Integer>(J); // nil / TJSONNull -> null
   finally
     J.Free;
   end;
-
-  Age := TNullableRtti.FromJSON<Integer>(J); // nil / TJSONNull -> null
 end;
 ```
 
@@ -241,18 +259,22 @@ gives you the whole omit / null / value contract:
 ```pascal
 // Serializing a TTriState field (AInfo: PTypeInfo, AInstance: Pointer):
 if TNullableRtti.TriStateToJSON(AInfo, AInstance, J) then
-begin
-  // Present: emit  "name": J  (J is TJSONNull for Null, the encoded value for Value)
+  // Present: emit "name": J -- TJSONNull for Null, the encoded value for Value.
+  // AddPair TAKES OWNERSHIP of J, so there is deliberately no Free here: adding a
+  // `finally J.Free` would leave the parent holding a dangling reference and free
+  // it a second time when the parent is destroyed.
+  aParentObject.AddPair('name', J)
+else
+  // Unset: J is nil -- OMIT the property entirely (leave it out of the object).
+  ;
+
+// When nothing takes ownership, J is yours and you must free it:
+if TNullableRtti.TriStateToJSON(AInfo, AInstance, J) then
   try
-    // aParentObject.AddPair('name', J);
+    Writeln(J.ToJSON);
   finally
     J.Free;
   end;
-end
-else
-begin
-  // Unset: J is nil -- OMIT the property entirely (leave it out of the object)
-end;
 
 // Deserializing back:
 //   TriStateFromJSON(AInfo, AInstance, nil)        -> Unset (property absent)

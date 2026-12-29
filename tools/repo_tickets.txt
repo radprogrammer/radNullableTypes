@@ -1753,6 +1753,7 @@ Acceptance criteria:
 ---
 Title: Both README JSON examples demonstrate an ownership bug
 Issue: #34
+Status: closed
 Labels: bug, docs, priority-high
 Body:
 Found by an external review of 0290225 (0.7.58.0) and confirmed by reading README.md. Both
