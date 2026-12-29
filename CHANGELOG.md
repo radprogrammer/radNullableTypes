@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.60.0
+- Fix: `TNullable<T>` with a 1-byte `T` (`Boolean`, `Byte`, `ShortInt`, `ByteBool`, `AnsiChar`) corrupted the caller's stack frame on Delphi 10.4 Sydney Win32. That compiler sizes the spill slot for a `const` record parameter from the record size, then stores the 32-bit reference into it -- so a 2-byte record got a 2-byte slot and the 4-byte store overwrote the saved `EBP`. The routine still returned the right answer, so the damage only surfaced later as an access violation inside an unrelated RTL finalizer. `TNullable<T>` is now padded to at least 4 bytes on that compiler and target only (new invariant I-16); a 1-byte `T` goes 2 -> 4 bytes there and a 2-byte `T` goes 4 -> 6, with no layout change on any other version, platform or `T`. Narrowing the parameters was measured and does not work -- the operators carry the same faulty prologue as the methods they delegate to -- so the record size is the fix. Every 1-byte `T` now walks the full contract, and the size guarantee is asserted directly, because a run that merely passes cannot distinguish "correct" from "silently corrupting".
+[#23](https://github.com/radprogrammer/radNullableTypes/issues/23)
+
 ## v0.7.59.0
 - Fix: a JSON object or array decoding into a string or character field is now rejected instead of silently overwriting the destination with an empty string. The string and char branches of `JSONToValue` read `AJSON.Value` directly so that a JSON number still decodes as its token text (deliberate, see #19), but `TJSONValue.Value` returns an empty string for a container -- so a structurally wrong payload was accepted and marked present rather than refused. On a `TTriState<T>` PATCH surface that erased stored data with nothing for a caller handling `ENullableConversion` to catch. A new `ScalarText` guard rejects the two container kinds and nothing else, so every scalar coercion the decoder already tolerated is unchanged.
 [#29](https://github.com/radprogrammer/radNullableTypes/issues/29)

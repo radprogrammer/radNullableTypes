@@ -410,3 +410,47 @@ reintroduced at the serializer boundary where it is hardest to see. `MakeNullabl
 own `IsEmpty` check is redundant rather than load-bearing now; it is kept so the
 boxing path does not depend on the callee for its early-out, and both behaviours are
 asserted (#17).
+
+---
+
+## I-16: TNullable<T> is never 2 bytes on Delphi 10.4 Win32
+
+Rule:
+`SizeOf(TNullable<T>)` must be at least 4 on Delphi 10.4 Sydney, Win32. The private
+`FPad104` field in `radNullable.pas` exists solely to guarantee that, and is compiled
+in only for `{$IF Defined(WIN32) and (CompilerVersion = 34.0)}`. It must not be removed
+without re-testing issue #23 on that exact toolchain.
+
+Why it exists:
+10.4's Win32 compiler sizes the spill slot for a `const` record parameter from the
+RECORD size, then stores the 32-bit reference into it. When the record is 2 bytes --
+any 1-byte `T`, so `Boolean`, `Byte`, `ShortInt`, `ByteBool`, `AnsiChar` -- the 4-byte
+store overruns the slot and overwrites the saved `EBP` two bytes above it. The measured
+prologue of `TNullable<Boolean>.Equals` on that compiler is:
+
+    add  esp,0FFFFFFF8h          ; 8 bytes of locals
+    mov  dword ptr [ebp-8],ecx   ; zero the interface temp
+    mov  dword ptr [ebp-2],edx   ; 4-byte reference into a 2-BYTE slot
+
+Padding to >= 4 bytes makes the slot wide enough. It is the record-level fix because
+the operators have the same faulty prologue as the methods they delegate to -- a
+by-value parameter and a `[Ref] const` parameter were both measured and both still
+failed, so narrowing the signatures does not help.
+
+What breaks if violated:
+Nothing visible, at first. The routine reads the same four bytes back, so it returns
+the CORRECT answer while the caller's frame pointer is already corrupt; the low word of
+`EBP` keeps the pointer's high word. The failure surfaces later as an
+`EAccessViolation` inside whichever RTL finalizer runs next (`@UStrClr`, `@IntfClear`),
+at an address of the form `0x001A00xx`, with nothing pointing back at the real site.
+That silence is why the guarantee is asserted as a SIZE in
+`Test.radNullable.Aliases.OneBytePayloadsHonourTheContract` rather than by expecting a
+crash: a passing run proves nothing on its own.
+
+Scope:
+Layout changes on that compiler and target ONLY, and only widens -- a 1-byte `T` goes
+2 -> 4 bytes, a 2-byte `T` goes 4 -> 6. Nothing reads these offsets as constants: the
+RTTI bridge resolves `FValue` / `FHasValue` by name (I-2, I-12), `MakeNull` zero-fills
+via `TValue.Make`, and no persisted format depends on the record's in-memory size. A
+consumer that links 10.4 Win32 objects built before and after this change must rebuild,
+which pre-1.0 is acceptable.

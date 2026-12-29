@@ -1124,6 +1124,7 @@ Acceptance criteria:
 ---
 Title: Delphi 10.4 Win32: the TNullable<T> equality operator access-violates when SizeOf(TNullable<T>) is 2
 Issue: #23
+Status: closed
 Labels: bug, priority-high, compiler-workaround
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced and

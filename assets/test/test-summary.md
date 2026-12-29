@@ -1,16 +1,16 @@
 # Test Results -- radNullable.Tests.exe
 
-**PASSED** -- 104 of 104 executed tests passed.
+**PASSED** -- 105 of 105 executed tests passed.
 
 | Total | Passed | Failed | Errors | Ignored |
 |------:|-------:|-------:|-------:|--------:|
-| 104 | 104 | 0 | 0 | 0 |
+| 105 | 105 | 0 | 0 | 0 |
 
 <details><summary>Per-fixture results (7)</summary>
 
 | Fixture | Tests | Passed | Failed | Errors | Ignored |
 |---------|------:|-------:|-------:|-------:|--------:|
-| TAliasCoverageTests | 3 | 3 | 0 | 0 | 0 |
+| TAliasCoverageTests | 4 | 4 | 0 | 0 | 0 |
 | TDUnitXToolingValidation | 2 | 2 | 0 | 0 | 0 |
 | TNullableComparerSetTests | 7 | 7 | 0 | 0 | 0 |
 | TNullableCoreTests | 23 | 23 | 0 | 0 | 0 |

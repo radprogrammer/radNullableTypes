@@ -65,6 +65,39 @@ type
   private
     FValue: T;
     FHasValue: Boolean;
+{$IF Defined(WIN32) and (CompilerVersion = 34.0)}
+    { WORKAROUND -- Delphi 10.4 Sydney, Win32 ONLY. Do not remove without re-testing
+      issue #23 on that exact toolchain.
+
+      10.4's Win32 compiler sizes the spill slot for a `const` record parameter from the
+      RECORD size, then stores the 32-bit REFERENCE into it. When SizeOf(TNullable<T>) is
+      2 -- i.e. any 1-byte T: Boolean, Byte, ShortInt, ByteBool, AnsiChar -- the 4-byte
+      store overruns the 2-byte slot and clobbers the saved EBP two bytes above it.
+      Measured prologue of TNullable<Boolean>.Equals on that compiler:
+
+          add  esp,0FFFFFFF8h          ; 8 bytes of locals
+          mov  dword ptr [ebp-8],ecx   ; zero the interface temp
+          mov  dword ptr [ebp-2],edx   ; 4-byte reference into a 2-BYTE slot
+
+      The routine still computes the right answer (it reads the same four bytes back),
+      so the damage is invisible until the corrupted EBP is popped: the caller's frame
+      pointer keeps the pointer's high word, which is why every observed crash address
+      was 0x001A00xx. It surfaced as an EAccessViolation inside whichever RTL finalizer
+      ran next (@UStrClr, @IntfClear), never at the real site.
+
+      Padding to >= 4 bytes makes the slot wide enough for the store, which fixes it for
+      every member at once -- the operators have the same faulty prologue as the methods
+      they delegate to, so narrowing the parameters alone does not help (both a by-value
+      and a [Ref] const variant were measured and still failed).
+
+      Affects layout ONLY on this compiler and target, and only widens: a 1-byte T goes
+      2 -> 4 bytes and a 2-byte T goes 4 -> 6. Nothing reads these offsets as constants
+      (the RTTI bridge resolves FValue / FHasValue by name), so this is a size change,
+      not a contract change. See I-16. }
+  {$HINTS OFF}
+    FPad104: array[0..1] of Byte;
+  {$HINTS ON}
+{$IFEND}
     function GetValue: T;
     procedure SetValue(const AValue: T);
     function GetIsNull: Boolean; inline;

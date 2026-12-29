@@ -31,6 +31,12 @@ type
     [Test] procedure EveryNullableAliasHonoursTheContract;
     [Test] procedure EveryTriStateAliasHonoursTheContract;
     [Test] procedure AliasesDenoteTheExercisedInstantiations;
+
+    { #23. A 1-byte T makes SizeOf(TNullable<T>) 2, which tripped a 10.4 Sydney Win32
+      codegen defect in every routine taking the record as a `const` parameter. Boolean
+      was simply the only declared alias in that class, so the walk above was the test
+      that happened to crash -- the hazard is the SIZE, not the type. }
+    [Test] procedure OneBytePayloadsHonourTheContract;
   end;
 
 implementation
@@ -280,6 +286,36 @@ begin
   Assert.IsTrue(TypeInfo(TTriStateTime)     = TypeInfo(TTriState<TTime>),     'TTriStateTime');
   Assert.IsTrue(TypeInfo(TTriStateDateTime) = TypeInfo(TTriState<TDateTime>), 'TTriStateDateTime');
   Assert.IsTrue(TypeInfo(TTriStateGuid)     = TypeInfo(TTriState<TGUID>),     'TTriStateGuid');
+end;
+
+procedure TAliasCoverageTests.OneBytePayloadsHonourTheContract;
+begin
+  { Every 1-byte T, not just the one with a declared alias. On 10.4 Sydney Win32 each of
+    these produced a 2-byte record, and every routine taking it as a `const` parameter
+    stored a 4-byte reference into the 2-byte spill slot, clobbering the saved EBP (#23).
+    The full contract walk is the probe because the faulting routines were the operators,
+    which delegate to Equals / CompareTo -- so equality, every operator shape and the
+    supplied comparer all have to run, for each of these types. }
+  TNullableContract<Boolean>.Run(True, False);
+  TNullableContract<ByteBool>.Run(ByteBool(True), ByteBool(False));
+  TNullableContract<Byte>.Run(1, 2);
+  TNullableContract<ShortInt>.Run(1, -1);
+  TNullableContract<AnsiChar>.Run('a', 'b');
+
+{$IF Defined(WIN32) and (CompilerVersion = 34.0)}
+  { The workaround is a SIZE guarantee, so assert the size directly rather than relying
+    on the crash reproducing. The corruption is SILENT whenever the clobbered frame
+    pointer is never dereferenced before the process exits -- the walks above returned
+    correct answers even while corrupting the caller's frame -- so a run that merely
+    passes proves nothing on its own. A 2-byte instance here means the padding was
+    dropped from radNullable.pas. }
+  Assert.IsTrue(SizeOf(TNullable<Boolean>) >= 4,
+    'SizeOf(TNullable<Boolean>) must be >= 4 on 10.4 Win32 -- the #23 padding was removed');
+  Assert.IsTrue(SizeOf(TNullable<Byte>) >= 4,
+    'SizeOf(TNullable<Byte>) must be >= 4 on 10.4 Win32 -- the #23 padding was removed');
+  Assert.IsTrue(SizeOf(TTriState<Boolean>) >= 4,
+    'SizeOf(TTriState<Boolean>) must be >= 4 on 10.4 Win32 -- the #23 padding was removed');
+{$IFEND}
 end;
 
 initialization
