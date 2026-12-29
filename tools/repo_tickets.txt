@@ -1121,3 +1121,1014 @@ Acceptance criteria:
 - [ ] Running the demo from a plain terminal or a script completes without blocking
 - [ ] The DebugHook / Run-Without-Debugging limitation is noted in a comment so it is
       not rediscovered as a bug
+---
+Title: Delphi 10.4 Win32: the TNullable<T> equality operator access-violates when SizeOf(TNullable<T>) is 2
+Issue: #23
+Labels: bug, priority-high, compiler-workaround
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced and
+narrowed in this session. `Test.radNullable.Aliases.EveryNullableAliasHonoursTheContract`
+errors with `EAccessViolation` on Delphi 10.4 Sydney Win32 -- the only failing platform.
+This is a crash on the I-1 floor version, so it is the most serious finding in the review.
+
+Reproduction (verified, no DUnitX needed):
+
+    var L, R: TNullable<T>;
+    L := A; R := B;
+    Writeln(L.Equals(R));   // fine
+    Writeln(L = R);         // EAccessViolation on 10.4 Win32 when SizeOf(TNullable<T>) = 2
+
+Scope measured in this session with a generic driver over several `T`, built with the
+portable 10.4 toolchain (`dcc32`, `-NoConfig`), Debug AND Release:
+
+    T          SizeOf(TNullable<T>)   L.Equals(R)   L = R
+    Word        4                     ok            ok
+    Integer     8                     ok            ok
+    Int64      16                     ok            ok
+    string      8                     ok            ok
+    Byte        2                     ok            EAccessViolation
+    Boolean     2                     ok            EAccessViolation
+
+Key points the raw test failure does not show:
+
+1. It is NOT Boolean-specific. `TNullable<Byte>` faults identically. The trigger is the
+   2-byte record -- i.e. any 1-byte `T` (`Boolean`, `Byte`, `ShortInt`, `ByteBool`,
+   `AnsiChar`). The suite only trips on Boolean because `TNullableBoolean` is the only
+   2-byte alias declared.
+2. It is NOT `Equals`. Calling `A.Equals(B)` as an ordinary method works; only the
+   `class operator Equal(const ALeft, ARight: TNullable<T>): Boolean` form faults. The
+   same applies through the supplied comparer, which routes to the record members.
+3. Optimization is irrelevant -- Debug and Release both fault at the same site.
+4. Version-scoped: 11 Alexandria, 12 Athens and 13 Florence Win32 all run the same
+   driver to completion. 10.4 Win64 could not be checked locally (the portable 10.4
+   toolchain carries no `dcc64`), but the review's 10.4 Win64 suite run passed this
+   fixture, so treat it as Win32-only pending confirmation.
+5. The AV escapes a `try/except` placed around the call inside the generic method, which
+   points at corrupted stack state rather than an ordinary raised exception.
+
+This looks like a 10.4 Win32 codegen defect in passing a 2-byte `const` record to a class
+operator, not a logic error in `radNullable.pas`. The review reports that adding three
+bytes of padding to the record under that compiler and target eliminated it, but warns
+that changing the layout of every generic instantiation is a binary-compatibility event
+and that the padding did not fix the comparer path for them. Confirm the mechanism before
+choosing a fix; a conditional layout change on the floor compiler is a significant step
+and must not be taken on a guess.
+
+Candidate directions to evaluate (decide, do not silently pick):
+- Reproduce at the disassembly level to confirm the ABI fault, then conditionally pad
+  `TNullable<T>` for `{$IF CompilerVersion = 34.0}` + Win32 only, documenting the
+  layout caveat in the invariant note.
+- Or have the operators forward through a `var`/`out` shim rather than `const` on the
+  affected compiler, if that proves sufficient.
+- Or declare 1-byte `T` unsupported on 10.4 Win32, which is a real floor regression and
+  needs to be stated in the README rather than discovered by a consumer.
+
+Implementation notes:
+- Tested with the portable toolchain at `G:\radprogrammer\rad-buildfiles-d27.10.4-Sydney`,
+  `-BuildEngine DCCBuild -NoConfig`, RTL path `lib\win32\release`, XE2+ namespace list.
+- Relates to the matrix-coverage ticket: this shipped because the suite only ever runs on
+  the latest Win64 Debug toolchain.
+
+Acceptance criteria:
+- [ ] The mechanism is established (disassembly or equivalent), not assumed
+- [ ] `L = R` no longer faults for every 1-byte `T` on 10.4 Sydney Win32, Debug and Release
+- [ ] A dedicated fixture exercises equality, every comparison operator shape and the
+      supplied comparer for a 2-byte `TNullable<T>`, and it runs on 10.4 Win32 in CI
+- [ ] `EveryNullableAliasHonoursTheContract` passes on 10.4 Win32
+- [ ] If the fix changes record layout, the binary-compatibility consequence is recorded
+      in `docs/dev-note--design-invariants.md` and the CHANGELOG
+- [ ] Behaviour on 11 / 12 / 13 is unchanged (both platforms)
+---
+Title: Tri-state RTTI writers leak the previous managed value on Delphi 10.4 and 11
+Issue: #24
+Labels: bug, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced in this
+session on 10.4 Win32, 11 Win32, 12 Win32 and 13 Win64.
+
+`SetTriStateUnset`, `SetTriStateNull` and `SetTriStateValue` each replace the entire
+nested managed record through `TRttiField.SetValue`:
+
+    LInfo.FNullableField.SetValue(AInstance, MakeNull(LInfo.FNullableType));
+
+On Delphi 10.4 and 11 that write does not release what the destination held. A probe that
+puts a counted `TInterfacedObject` into a `TTriState<IInterface>` four times and drives it
+through null / unset / replace / `Clear` destroys only ONE of the four objects:
+
+    Delphi 10.4 Win32   Tri-state releases (expect 4) -> 1
+    Delphi 11   Win32   Tri-state releases (expect 4) -> 1
+    Delphi 12   Win32   Tri-state releases (expect 4) -> 4
+    Delphi 13   Win64   Tri-state releases (expect 4) -> 4
+
+So two of the four supported versions leak a reference on every tri-state write to a
+managed `T`, and repeated replacement accumulates one extra reference per write. The
+ordinary core `Clear` and the two-state RTTI clear (`SetInstanceNull`, which writes the
+INNER field rather than replacing the nested record) both behave correctly on all four --
+that asymmetry is the tell, and it is why the existing two-state tests did not catch this.
+
+Root cause is in the RTL rather than this unit: `TValue.ExtractRawData` on 10.4/11 does
+not treat a `tkMRecord` destination as managed, so the nested `TNullable<T>` is
+byte-copied over its previous contents. 12 and 13 handle it. That makes it this unit's
+problem to route around, since 10.4 is a hard floor (I-1).
+
+Fix direction verified by the review in a scratch copy: stop replacing the nested record.
+Compute the nested instance address and reuse the two-state helpers that already work:
+
+    LNested := PByte(AInstance) + LInfo.FNullableField.Offset;
+    SetInstanceNull(LInfo.FNullableType, LNested);        // or SetInstanceValue(...)
+    // update FIsSet only after the nested operation succeeded
+
+Note that `Presence` and `TryGetTriStateValue` read the nested record via
+`FNullableField.GetValue(...).GetReferenceToRawData`, which is a COPY. That is fine for
+reading, but it means there is no existing precedent in the unit for taking the nested
+address -- add it deliberately and comment why.
+
+Why the current tests miss it: `Test.radNullable.TriStateRtti` asserts state and
+`ValueOrDefault` after each transition, and both are correct here. A retained reference
+behind a correctly-cleared flag is invisible to any assertion that only reads the value.
+
+Implementation notes:
+- `TTriState<T>.Clear` (the plain record path) is correct and must stay unchanged.
+- `MakeNull` / `MakeNullable` keep their current role for boxing; only the field WRITE
+  changes.
+- `FIsSet` must not be updated before the nested write, or a failure leaves the record in
+  a state that claims presence over stale contents.
+
+Acceptance criteria:
+- [ ] All three tri-state writers release the previous managed value on 10.4 and 11
+- [ ] Counted-interface tests cover every transition -- value->null, value->unset,
+      value->value (replacement), and value->Clear -- asserting the destruction COUNT,
+      not just the resulting state
+- [ ] A repeated-replacement test proves no reference accumulates
+- [ ] A `TTriState<string>` equivalent is covered as well as the interface case
+- [ ] The tests run on 10.4 and 11, not only on the latest toolchain
+- [ ] Two-state `SetInstanceNull` / `SetInstanceValue` behaviour is unchanged
+---
+Title: Delphi 10.4: TJSONNumber.Value normalizes the token, corrupting Currency and UInt64 decodes
+Issue: #25
+Labels: bug, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced. Two tests
+currently FAIL on Delphi 10.4 (both Win32 and Win64):
+
+    JsonRoundTripCurrency                    exact 4-decimal Currency must survive the round-trip
+    JsonRoundTripUInt64AboveDoublePrecision  '18446744073709551615' is not a valid integer value
+
+`NumericText` reads the numeric token with `TJSONNumber(AJSON).Value`. On 10.4 that
+accessor does not return the token -- it renders the parsed number. Measured directly on
+a node parsed from `123456789012345.6789`:
+
+    Delphi 10.4   .Value = "123456789012346"          .ToJSON = "123456789012345.6789"
+    Delphi 13     .Value = "123456789012345.6789"     .ToJSON = "123456789012345.6789"
+
+So on the floor compiler the exact-decimal-text strategy that #9 introduced for Currency
+is defeated before `TryStrToCurr` ever sees the digits, and `High(UInt64)` comes back as
+text that `TryStrToUInt64` rejects (the accessor has already tried to render it as a
+signed integer). The SERIALIZED token is correct in both cases -- this is purely a decode
+defect.
+
+Fix: take the numeric token from `TJSONNumber(AJSON).ToJSON` rather than `.Value`, and
+keep `.Value` for the quoted-string case that #7 added (a `TJSONString` carrying digits).
+The review confirmed this passes the full matrix in a scratch copy.
+
+Note the UInt64 test is itself partly at fault: `JsonRoundTripUInt64AboveDoublePrecision`
+reads the same `.Value` accessor to assert the serialized form before it exercises the
+decoder, so it reports a decode failure for what is really an assertion-side defect.
+Assert the serialized number via `.ToJSON` there.
+
+Implementation notes:
+- Only `NumericText` needs to change; `StringText` and `BooleanOf` are unaffected.
+- `ValueToJSON` already emits exact text for Currency and UInt64 (#9), so the encode half
+  needs no change -- verify that rather than assuming it.
+- Keep at least one check that parses literal wire input independently of this unit's
+  encoder, so an encoder/decoder pair cannot agree on a wrong format and both pass.
+
+Acceptance criteria:
+- [ ] `NumericText` reads a `TJSONNumber` via `ToJSON`, and a `TJSONString` via `Value`
+- [ ] `JsonRoundTripCurrency` and `JsonRoundTripUInt64AboveDoublePrecision` pass on 10.4
+      Win32 and Win64
+- [ ] The UInt64 test asserts the serialized token via `.ToJSON`, not `.Value`
+- [ ] A decode test parses a literal JSON string (not this unit's own output) for an exact
+      4-decimal Currency and for `High(UInt64)`
+- [ ] The quoted-numeric tolerance from #7 still works on every supported version
+- [ ] All four Delphi versions pass, both platforms
+---
+Title: Narrowing integer conversions wrap silently in every conversion path and on every supported version
+Issue: #26
+Labels: bug, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced on 10.4
+Win32, 11 Win32, 12 Win32 and 13 Win64 -- every build tested, both the runtime and the
+compile-time layers.
+
+    Input                                                Target                Observed
+    TValue.From<Int64>(2147483648) via SetInstanceValue  Integer               -2147483648
+    256 via FromValue<Byte>                              Byte                  0
+    256 via FromVariant<Byte>                            Byte                  0
+    JSON number 13                                       TMonthNumber = 1..12  13
+
+The first three go through `TValue.TryCast` / `TryAsType<T>`, which the RTL reports as a
+SUCCESSFUL cast while storing the low bytes. So a nullable ends up reporting `HasValue`
+for a value that is not the one supplied -- silent corruption, with no exception for a
+caller to catch.
+
+The fourth is a gap left by #8. That ticket added ordinal bounds checking to the
+`tkInteger` JSON decode, but it reads `GetTypeData(ATypeInfo)^.OrdType` and derives the
+bounds from the STORAGE width (`otSByte` -> `ShortInt` range), deliberately avoiding
+`TTypeData.MinValue/MaxValue` because Cardinal's maximum reads back as -1 through the
+signed field. The consequence is that a declared subrange such as `1..12` is checked
+against -128..127 and accepts 13. #8's acceptance criteria were met for the sub-`Integer`
+STORAGE types, so this is new scope rather than a regression -- but the guard does not do
+what its comment implies.
+
+Fix direction: one checked conversion routine used before ANY field write, rather than
+four partially-overlapping guards. It must consider the declared bounds (not just the
+storage width), signedness, and the full `Cardinal` / `UInt64` ranges that cannot be
+expressed in the signed `MaxValue` field. Reject overflow with `ENullableConversion`
+(per I-14), return False from the `Try` variant, and leave an existing destination value
+untouched when a setter call is rejected.
+
+Call sites to route through it:
+- `SetInstanceValue` -- the `TryCast` to the inner type
+- `FromValue<T>` and `FromVariant<T>` / `TryFromVariant<T>` -- the `TryAsType<T>` unbox
+- `FromJSON<T>` -- the final `TryAsType<T>` unbox
+- `JSONToValue`'s `tkInteger` branch -- replace the OrdType-derived bounds
+
+Implementation notes:
+- Preserving the destination on a rejected write is a behaviour change worth stating
+  explicitly: today a failed `SetInstanceValue` raises AFTER `CheckNullable` but before
+  any write, so this mostly needs a test to pin it rather than new code -- confirm that
+  rather than assuming it.
+- Do not widen what is ACCEPTED. This ticket only turns silent truncation into a clean
+  rejection; it must not start coercing values that are currently refused.
+
+Acceptance criteria:
+- [ ] Every narrowing conversion above raises `ENullableConversion` (or returns False
+      from the `Try` form) instead of storing a wrapped value
+- [ ] Declared subranges (`1..12`) are range-checked against their DECLARED bounds, and
+      the `Cardinal` and `UInt64` full ranges still decode correctly
+- [ ] A rejected setter call leaves the destination nullable exactly as it was
+- [ ] Both ends of each ordinal range, and one step outside each end, are tested
+- [ ] A single checked-conversion routine is the only place bounds are decided
+- [ ] All four Delphi versions pass, both platforms
+---
+Title: JSONToValue accepts a JSON number where a quoted value is required on Delphi 10.4-12 (TJSONNumber descends from TJSONString)
+Issue: #27
+Labels: bug, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced and
+root-caused in this session. `JSONToValueRejectsWrongKindForQuotedTargets` currently
+FAILS on 10.4, 11 and 12 (both platforms) and passes only on 13:
+
+    Condition is False when True expected.
+    [the JSON kind must be named; got: "1" is not a valid ISO 8601 date-time for TDateTime]
+
+`StringText` gates on `AJSON is TJSONString`. Measured class hierarchy:
+
+    Delphi 10.4   TJSONNumber.ClassParent = TJSONString   (N is TJSONString) = True
+    Delphi 13     TJSONNumber.ClassParent = TJSONValue    (N is TJSONString) = False
+
+On 13 the two classes are so unrelated that `TJSONNumber is TJSONString` does not even
+compile. So on three of the four supported versions every quoted-value branch
+(`TDateTime`, `TDate`, `TTime`, non-Boolean enum, `TGUID`) silently accepts a JSON number
+and hands its token text to the parser.
+
+The impact is larger than the misleading error message the test asserts on. An UNQUOTED
+`13` decodes into a `TTime` as 13:00:00 -- verified on 10.4, 11 and 12; rejected correctly
+on 13:
+
+    Delphi 10.4/11/12   TTime from unquoted 13 -> 13:00:00
+    Delphi 13           TTime from unquoted 13 -> ENullableConversion Cannot decode a
+                                                  TJSONNumber as TTime; a JSON string
+                                                  was expected
+
+That is accepted bad wire data, not just a wrong exception message, and it contradicts
+`StringText`'s own documented intent ("Deliberately NOT tolerant").
+
+Fix: exclude `TJSONNumber` explicitly in `StringText` rather than relying on the class
+hierarchy. `NumericText` must keep accepting a quoted number (the #7 AWS pattern) and is
+unaffected. The review confirmed this passes the matrix in a scratch copy.
+
+Implementation notes:
+- The guard has to be written so it still compiles on 13, where the classes are unrelated
+  -- test the node against `TJSONNumber` first and reject, then test for `TJSONString`.
+- This is an I-14 correctness fix in the same family as #19: that ticket replaced the hard
+  `as` casts with `StringText`, but the helper it introduced inherited this hierarchy
+  assumption, so the branches were never actually kind-safe on the floor versions.
+- Worth re-reading every other `is TJSONString` / `is TJSONNumber` test in the unit for
+  the same assumption while in here.
+
+Acceptance criteria:
+- [ ] `StringText` rejects a `TJSONNumber` on all four supported versions
+- [ ] An unquoted number decoding into `TDateTime`, `TDate`, `TTime`, a non-Boolean enum
+      and `TGUID` each raises `ENullableConversion` naming the target type and the kind
+      received
+- [ ] `JSONToValueRejectsWrongKindForQuotedTargets` passes on 10.4, 11, 12 and 13
+- [ ] `NumericText` still accepts a quoted numeric string (#7 regression guard)
+- [ ] No remaining kind test in the unit depends on the TJSONNumber/TJSONString hierarchy
+---
+Title: Variant conversions leak EVariantTypeCastError and EInvalidCast, breaking the I-14 error contract
+Issue: #28
+Labels: bug
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced on all four
+supported versions (10.4 Win32, 11 Win32, 12 Win32, 13 Win64).
+
+Invariant I-14 states that no foreign exception class may escape `radNullable.Rtti`. The
+Variant boundary does not honour it. #19 audited the JSON and TValue paths and fixed
+them, but the Variant helpers were not in its scope and still leak:
+
+    TryFromVariant<Integer>(VarArrayOf([1,2]), N)  -> EVariantTypeCastError
+    FromVariant<Integer>(VarArrayOf([1,2]))        -> EVariantTypeCastError
+    ToVariant<TGUID>(Default(TGUID))               -> EInvalidCast
+
+`TryFromVariant` is the worst of the three: it is the NON-RAISING counterpart and its
+whole contract is to return False. `TValue.FromVariant(AValue)` raises before `TryAsType`
+is ever reached, so the guard that was supposed to make it safe sits behind the throw.
+`FromVariant` then inherits the same escape, and its carefully built
+`ENullableConversion` message is never constructed.
+
+`ToVariant<TGUID>` fails on the way OUT: `TValue.From<TGUID>(...).AsVariant` cannot
+represent a record, so a declared public alias (`TNullableGuid`) raises a raw
+`EInvalidCast` for a perfectly ordinary value.
+
+Fix: translate the expected conversion exceptions at the Variant boundary, the same way
+the GUID decode path already guards `StringToGUID` against `EConvertError`. Catch only
+the classes these paths can actually produce -- do not add a blanket `on E: Exception`,
+which would mask unrelated defects (the unit's existing `ValueToJSON` guard documents
+this reasoning and should be matched).
+
+Implementation notes:
+- `TryFromVariant` must return False AND leave `ANullable` null on a rejected input; it
+  currently does the latter only on the paths that reach its own assignment.
+- Raising forms must name the source and target, per I-14.
+- `ToVariant<T>` needs a decision, not just a wrapper: for `TGUID` specifically, emitting
+  the string form would be a behaviour change (and would not round-trip symmetrically
+  through `FromVariant`), so the honest options are a clean `ENullableConversion` or a
+  documented, tested string mapping. Record which was chosen and why.
+- `Test.radNullable.Rtti` covers the JSON error paths thoroughly (#16) and the Variant
+  ones barely; this is the gap that let it through.
+
+Acceptance criteria:
+- [ ] `TryFromVariant<T>` returns False with a null output for an unsupported Variant,
+      raising nothing
+- [ ] `FromVariant<T>` raises `ENullableConversion` naming the Variant type and the target
+- [ ] `ToVariant<T>` either raises `ENullableConversion` or has a documented, tested
+      mapping for every declared alias including `TNullableGuid`, and the decision is
+      recorded
+- [ ] Tests cover a variant array, a variant object and an unconvertible scalar
+- [ ] No `on E: Exception` catch-all is introduced
+- [ ] All four Delphi versions pass
+---
+Title: A JSON object or array decodes into a string field as a present empty string, erasing existing data
+Issue: #29
+Status: closed
+Labels: bug
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced on all four
+supported versions.
+
+The `tkString`/`tkLString`/`tkWString`/`tkUString` branch of `JSONToValue` reads
+`AJSON.Value` deliberately, so that a JSON number decodes into a string field as its
+token text (#19 scoped this as tolerated behaviour and explicitly kept it). But
+`TJSONValue.Value` returns an empty string for a container, so an object or an array
+passes the guard and lands as a PRESENT empty string:
+
+    S := 'initial';
+    TriStateFromJSON(TypeInfo(TTriStateString), @S, <parsed {"x":1}>);
+    // -> IsSet=True, HasValue=True, Value=''
+
+Verified directly: `TJSONObject.Value` is `""` on 10.4 and on 13 alike, and the field ends
+up present-and-empty rather than rejected. `FromJSON<string>` behaves the same way for an
+array.
+
+This is the most consequential of the decode-tolerance findings because of where it lands.
+On a PATCH-style update -- the exact scenario `TTriState<T>` exists for -- a structurally
+wrong payload does not fail, it writes an empty string over the stored value. A caller
+handling `ENullableConversion` sees nothing to handle. The tri-state path makes it worse
+than the two-state one: the field is marked `IsSet`, so a serializer will dutifully send
+the cleared value back.
+
+Fix: reject `TJSONObject` and `TJSONArray` before reading `.Value`, in both the string and
+the char branches. Keep the existing scalar coercions exactly as they are -- a JSON number
+decoding to its token text is intended and must not change.
+
+Implementation notes:
+- `tkChar`/`tkWChar` reads `AJSON.Value` the same way and needs the same guard; today a
+  container yields an empty string and raises the "empty JSON string" error, which is the
+  right outcome for the wrong reason and would silently become wrong if that check moved.
+- The rejection must leave the destination field untouched -- assert the ORIGINAL value
+  survives, not merely that an exception was raised.
+- Message must name the target type and the kind received (I-14).
+
+Acceptance criteria:
+- [ ] A `TJSONObject` and a `TJSONArray` decoding into a string target raise
+      `ENullableConversion` naming the target type and the kind received
+- [ ] The same holds for a char target and for the `TTriState` path
+- [ ] A populated field still holds its original value after a rejected decode
+- [ ] A JSON number still decodes into a string field as its token text (#19 guard)
+- [ ] All four Delphi versions pass
+---
+Title: Floating-point JSON emits non-finite tokens, leaks EOverflow on 10.4/11, and loses Double precision
+Issue: #30
+Labels: bug
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced. Three
+separate float defects, filed together because they all live in the tkFloat encode/decode
+pair and a fix touches the same lines.
+
+1. Non-finite values produce invalid JSON. Verified on all four versions:
+
+       Encode NaN       -> NAN
+       Encode infinity  -> INF
+
+   RFC 8259 section 6 permits no such tokens, so the output is not JSON and no conforming
+   parser will read it back. `ValueToJSON` must reject a non-finite value before encoding
+   (`ENullableConversion`, per I-14) rather than emitting something unparseable. Note this
+   also means the unit's current claim that every encoder it reaches "is lenient and does
+   not raise" stops being true -- the comment above the `ValueToJSON` except block says a
+   future raising encode branch must widen that guard, and this is that branch.
+
+2. Decoding out-of-range floats is version-dependent and uncontracted:
+
+       Delphi 10.4/11   FromJSON<Single> on 1e39 -> EOverflow (leaks, breaking I-14)
+       Delphi 12/13     FromJSON<Single> on 1e39 -> +Inf (silently stored)
+
+   Neither is acceptable: one leaks a foreign exception class, the other stores a value the
+   wire did not contain. The decoder parses into a `Double` and leaves the narrowing to
+   `TryAsType<T>`, so the target type's range is never checked. Check it while decoding --
+   including the runtime `JSONToValue` path, not just the generic `FromJSON<T>` unbox --
+   and translate overflow to `ENullableConversion`.
+
+3. Double round-trips are not exact. The Double immediately above 1 serializes lossily:
+
+       Delphi 10.4/11   Encode 1.0000000000000002 -> 1
+       Delphi 12/13     Encode 1.0000000000000002 -> 1.0
+
+   `TJSONNumber.Create(AValue.AsExtended)` stores a Double and renders it with fewer
+   significant digits than a Double carries. Decide and record which contract this unit
+   offers: either format invariant text with enough significant digits for an exact
+   round-trip (and test adjacent values), or document the precision limit next to the
+   Currency note that already explains why Currency does NOT go through Double. Silence is
+   the one option that is not acceptable, because #9 set the expectation that this unit
+   cares about exact numeric round-trips.
+
+Implementation notes:
+- `Currency` has its own exact-text path and must not be swept into a generic float change.
+- Items 1 and 2 are I-14 compliance; item 3 is a contract decision. If item 3 is deferred,
+  it needs its own open ticket rather than a note here.
+
+Acceptance criteria:
+- [ ] Encoding NaN or an infinity raises `ENullableConversion`; no non-finite token can
+      be emitted
+- [ ] `FromJSON<Single>` and the runtime `JSONToValue` path both reject an out-of-range
+      float with `ENullableConversion` on all four versions
+- [ ] The `ValueToJSON` exception guard is widened to cover the new raising branch, and
+      its comment updated
+- [ ] The Double precision contract is decided and documented, with tests for adjacent
+      values if exact round-trips are promised
+- [ ] Currency round-trips are unchanged (#9 regression guard)
+---
+Title: LongBool, WordBool and ByteBool do not survive a JSON round-trip
+Issue: #31
+Labels: bug
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently root-caused in this
+session. Reproduced on all four supported versions -- this one is not version-dependent.
+
+    A := LongBool(True);
+    J := TNullableRtti.ToJSON<LongBool>(A);      // wire = true   (correct)
+    B := TNullableRtti.FromJSON<LongBool>(J);
+    A.Equals(B)                                   // FALSE
+
+Measured ordinals:
+
+    ordinal of LongBool(True) = -1      (same for WordBool and ByteBool)
+    decoded LongBool ordinal  =  1
+
+`IsBooleanType` accepts `Boolean`, `ByteBool`, `WordBool` and `LongBool`, so all four are
+in-contract. The encode half is right: `AValue.AsBoolean` reads any non-zero as True and
+emits `true`. The decode half is wrong: `TValue.FromOrdinal(ATypeInfo, Ord(BooleanOf(...)))`
+stores `Ord(True)` = 1, which is the representation of `Boolean` True, not of the
+extended Boolean types -- those use all-bits-set (-1), matching the Windows `BOOL` /
+`VARIANT_BOOL` convention.
+
+Consequence: a round-tripped value compares unequal to the original, and equality is the
+core guarantee of this type (I-5). The plain `Boolean` alias is unaffected, which is why
+`Test.radNullable.Aliases` -- which only walks `TNullableBoolean` -- never saw it.
+
+Fix: construct True in the REQUESTED Boolean type rather than storing a literal 1. Any
+non-zero ordinal must decode to that type's canonical True, so that encode-decode is
+idempotent and equality holds.
+
+Implementation notes:
+- Check whether the comparison itself needs attention too: if a field can legitimately
+  hold an arbitrary non-zero LongBool from outside this library, then two "true" values
+  with different ordinals compare unequal through `TEqualityComparer<T>.Default`. Decide
+  whether that is in scope here or belongs in a separate ticket -- do not leave it
+  unstated.
+- Neither `LongBool` nor the other extended Boolean types have a declared alias, so this
+  reaches only callers using `TNullable<LongBool>` directly. It is still public, supported
+  surface because `IsBooleanType` names them.
+
+Acceptance criteria:
+- [ ] `TNullable<LongBool>`, `TNullable<WordBool>` and `TNullable<ByteBool>` each
+      round-trip through JSON with `A.Equals(B)` True
+- [ ] A decoded True holds the requested type's canonical True representation
+- [ ] The plain `Boolean` round-trip is unchanged
+- [ ] The alias contract walk is extended to cover the extended Boolean types, or a
+      reason not to is recorded
+- [ ] All four Delphi versions pass
+---
+Title: Decide how a typed empty value interacts with I-15 (a present empty TBytes becomes null)
+Issue: #32
+Labels: bug, design, docs
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced on all four
+supported versions.
+
+    A.Value := nil;                       // present, holding an empty TBytes
+    V := TNullableRtti.ToValue<TBytes>(A);
+    B := TNullableRtti.FromValue<TBytes>(V);
+    // before=True (HasValue), after=False (null)
+
+    SetTriStateValue(TypeInfo(TTriState<TBytes>), @F, V);
+    // F.IsNull = True -- an explicit tri-state NULL, not a value
+
+Invariant I-15 says an empty `TValue` means null in both conversion layers, and the guards
+implement it with `AValue.IsEmpty`. The problem is that `IsEmpty` is True for a TYPED
+empty value -- a nil dynamic array, a nil object reference, an empty string -- not only
+for the untyped `TValue.Empty` that I-15's rationale actually describes. I-15's "Why it
+exists" section is written entirely about `TValue.Empty` and the `TryCast` behaviour; it
+never addresses a typed empty.
+
+So a present-but-empty value silently becomes absent, and on the tri-state path it becomes
+an explicit `null` -- which on a PATCH surface means "clear this attribute". That is the
+null-vs-value confusion I-15 was written to prevent, arriving through I-15's own guard.
+
+This needs a decision before any code change, per the standing rule that the invariant doc
+is revised first:
+
+1. Document the loss. Accept that an empty `TBytes` / `string` / nil object cannot be
+   distinguished from absent across the `TValue` boundary, and say so on I-15, on
+   `ToValue` / `FromValue` and on `SetInstanceValue`. Cheapest, and honest.
+2. Distinguish untyped `TValue.Empty` from a typed empty value -- test
+   `AValue.TypeInfo = nil` rather than `IsEmpty` -- and update I-15 to match. More
+   correct, but it changes behaviour for every managed `T` and needs its own regression
+   pass, including the #17 empty-TValue tests that pinned the current semantics.
+
+Option 2 is the behaviour a serializer author would expect, but it is a real semantic
+change to a documented invariant, so it is the maintainer's call rather than an
+implementation detail.
+
+Implementation notes:
+- Whichever is chosen, `docs/dev-note--design-invariants.md` I-15 is revised BEFORE the
+  code, and the #17 tests are reviewed against the new wording rather than quietly
+  adjusted.
+- `MakeNullable`'s `IsEmpty` guard, documented as redundant-but-kept, is on this path too.
+- Verified reproduction covers `TBytes`; confirm the `string` and object cases rather than
+  assuming they behave identically.
+
+Acceptance criteria:
+- [ ] A decision is recorded in I-15 with its reasoning, before any code change
+- [ ] If the behaviour changes, a typed empty value round-trips through `ToValue` /
+      `FromValue` preserving `HasValue`, and the tri-state path yields Value not Null
+- [ ] If the behaviour is kept, the loss is documented on I-15 and on the three affected
+      members, and a test pins it so it is deliberate rather than incidental
+- [ ] `TValue.Empty` continues to mean null in both layers either way (#17 guard)
+- [ ] Empty `string`, nil object and nil dynamic array are each covered
+---
+Title: Define NaN behaviour for nullable equality, hashing and ordering, or bound the key guarantee
+Issue: #33
+Labels: bug, design, docs
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced. Adding a
+NaN key to a dictionary built with `NullableDoubleComparer` and then looking up the very
+same key fails, differently per version:
+
+    Delphi 10.4/11   NaN key found -> EInvalidOp Invalid floating point operation
+    Delphi 12/13     NaN key found -> False (silent miss)
+
+I-5 promises a TOTAL order and states that the type "must be usable as a dictionary key
+and a sort key, which requires a total, reflexive equality and a total order". NaN breaks
+reflexivity, so for float `T` that promise does not hold -- and the failure mode on the
+floor version is an exception from inside a lookup, which a consumer will not expect from
+`ContainsKey`.
+
+The cause is below this library: `TNullable<T>` delegates to `TEqualityComparer<T>.Default`
+and `TComparer<T>.Default`, and the RTL's float comparers are not NaN-safe (and changed
+behaviour between 11 and 12). `radNullable` adds no float-specific handling, so it inherits
+whatever the RTL does.
+
+Two honest resolutions -- this is a contract decision, not a bug to patch silently:
+
+1. Define NaN explicitly and consistently across equality, hash and ordering, so the total
+   order holds for every input. .NET does this: `Double.Equals` treats NaN as equal to
+   itself (unlike `==`), NaN sorts below everything, and all NaNs hash alike. That is the
+   .NET-parity answer and matches the stance I-5 already takes.
+2. Narrow the guarantee: state on I-5 that the total-order and dictionary-key promises
+   hold only for `T` whose RTL comparer is well-behaved, and name floats as the exception.
+
+Option 1 is more work but keeps I-5 true as written and keeps the .NET parity the README
+advertises; option 2 is a documentation change that makes the current behaviour honest.
+
+Implementation notes:
+- Equality, `GetHashCode` and `CompareTo` must be decided TOGETHER -- fixing equality
+  alone leaves the hash inconsistent with it, which is worse than the present state.
+- `Single` is affected as well as `Double`; `Currency` is fixed-point and is not.
+- Whichever option is chosen, revise I-5 before the code, per the standing rule.
+- Relates to the alias contract walk: `TNullableSingle` and `TNullableDouble` are
+  exercised with ordinary values only, so nothing in the suite probes this.
+
+Acceptance criteria:
+- [ ] A decision is recorded on I-5 with its reasoning, before any code change
+- [ ] If NaN is defined: a NaN key round-trips through a dictionary, NaN equals NaN,
+      all NaNs hash alike, and NaN has a defined position in the total order -- on all
+      four versions
+- [ ] If the guarantee is narrowed: I-5 and the README name the exception, and a test
+      pins the documented behaviour
+- [ ] No `EInvalidOp` escapes a dictionary lookup on 10.4 or 11 under either option
+- [ ] Non-NaN float ordering and hashing are unchanged
+---
+Title: Both README JSON examples demonstrate an ownership bug
+Issue: #34
+Labels: bug, docs, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and confirmed by reading README.md. Both
+JSON examples in the serialization section are copy-paste hazards, and the runtime one is
+a double-free that the README actively invites the reader to create.
+
+1. Compile-time example (README "Serialization" section). `Age` is never declared, and the
+   `FromJSON` call reads `J` AFTER `J.Free`:
+
+       J := TNullableRtti.ToJSON<Integer>(Age);
+       try
+         // ...
+       finally
+         J.Free;
+       end;
+
+       Age := TNullableRtti.FromJSON<Integer>(J);   // use-after-free
+
+   Fix: declare `Age` and keep the read inside `J`'s lifetime --
+
+       J := TNullableRtti.ToJSON<Integer>(Age);
+       try
+         Age := TNullableRtti.FromJSON<Integer>(J);
+       finally
+         J.Free;
+       end;
+
+2. Runtime tri-state example. It shows `AddPair` commented out inside a `try/finally` that
+   frees the same child. Uncommenting it -- which is exactly what the comment invites --
+   hands the node to the parent and then frees it, so the parent holds a dangling
+   reference and frees it again at its own destruction. `AddPair` transfers ownership;
+   the `finally J.Free` must go. `projects/NullableDemo/NullableDemo.dpr` already shows
+   the correct pattern, so the README contradicts the working demo:
+
+       if TNullableRtti.TriStateToJSON(AInfo, AInstance, J) then
+         Parent.AddPair('name', J);
+
+3. The collections example creates `Dict` and `Sorted` and frees neither. Add the matching
+   `Free` calls, or the example teaches a leak.
+
+This is documentation, but it is the highest-impact documentation defect in the review:
+the README is the first thing a consumer reads, these are the only JSON examples, and the
+unit header makes a point of stating the ownership contract ("every function returning
+TJSONValue returns a newly allocated instance owned by the caller") that the examples then
+break.
+
+Implementation notes:
+- Check the remaining README snippets for the same class of problem while in here, and the
+  equivalent passages in `docs/dev-note--design-invariants.md`.
+- The demo is the reference for correct ownership -- prefer aligning the README to it over
+  inventing a third phrasing.
+
+Acceptance criteria:
+- [ ] The compile-time example declares `Age` and performs no read after `J.Free`
+- [ ] The runtime example shows the ownership transfer without a competing `Free`,
+      matching the demo
+- [ ] The collections example frees the dictionary and the list
+- [ ] Every remaining README snippet is checked for use-after-free, double-free and leaks
+- [ ] Each corrected snippet is compiled (not just eyeballed) before the ticket closes
+---
+Title: Run the DUnitX suite across the supported matrix, in the pipeline and in the release gate
+Issue: #35
+Labels: test, infra, priority-high
+Body:
+Found by an external review of 0290225 (0.7.58.0) and confirmed by reproducing the full
+matrix in this session. This is the process gap that let every high-priority finding in
+the review ship, so it is worth fixing before, or alongside, the individual bugs.
+
+What is actually covered today:
+- `delphici-test.json` builds and runs the suite on ONE combination: toolchain `Latest`,
+  Win64, Debug.
+- `tools/tag-release.ps1` precondition 12 COMPILES the demo on 10.4 / 11 / 12 Win32 via
+  the portable toolchains, and deliberately does not run anything. Its comment explains
+  why the demo rather than the test project is the probe: the portable toolchains do not
+  carry DUnitX.
+
+So no supported version except the installed one has ever had its tests EXECUTED, and the
+release gate's cross-version step proves only that the demo compiles.
+
+Measured reality once the suite is actually run (direct DCC builds, Fork_DUnitX b1e4d45,
+`-b -l:Warning -cm:Quiet`):
+
+    Delphi 10.4  Win32   98/102    Boolean alias AV, Currency, UInt64, wrong JSON kind
+    Delphi 10.4  Win64   99/102    Currency, UInt64, wrong JSON kind
+    Delphi 11    Win32  101/102    wrong JSON kind
+    Delphi 11    Win64  101/102    wrong JSON kind
+    Delphi 12    Win32  101/102    wrong JSON kind
+    Delphi 12    Win64  101/102    wrong JSON kind
+    Delphi 13    Win32  102/102
+    Delphi 13    Win64  102/102
+
+The 10.4 Win32 run was reproduced independently in this session (98/102, same four
+failures). The badge in the README says 102/102 because it reports the single combination
+the pipeline runs.
+
+The blocker named in tag-release.ps1 -- DUnitX absence -- is solvable: the suite can be
+built against the portable toolchains by compiling the `.dpr` with DCC and passing the
+fork's `Source` directory on the unit search path. Verified in this session:
+
+    Invoke-DelphiBuild -ProjectFile test\radNullable.Tests.dpr -Platform Win32 `
+      -Configuration Debug -BuildEngine DCCBuild -NoConfig -Defines CI `
+      -ToolchainRootDir G:\radprogrammer\rad-buildfiles-d27.10.4-Sydney `
+      -UnitSearchPath @(<root>\lib\win32\release, source, C:\code\Fork_DUnitX\Source) `
+      -Namespace @('Winapi','System.Win','Data.Win','System','Xml','Data','Vcl','Vcl.Imaging')
+
+That compiles clean (0 warnings) and produces a runnable test exe, so the only real
+obstacle is that the DUnitX fork path is a local checkout the gate must be told about.
+Note the portable 10.4 toolchain carries no `dcc64`, so 10.4 Win64 cannot be covered this
+way -- record that limitation rather than letting the matrix silently imply it.
+
+Scope:
+1. Run the suite on every combination a portable toolchain can build, plus the installed
+   version through the existing pipeline.
+2. Make the release gate run tests cross-version rather than only compiling the demo.
+3. State the toolchain and platform in the test badge summary, so a reader can tell what
+   102/102 refers to. A badge that reports one combination while the README claims four
+   supported versions is the specific thing that made these failures invisible.
+4. Run the demo as a smoke check now that #22 removed the blocking `readln` -- the reason
+   that ticket gave for the change.
+
+Implementation notes:
+- The DUnitX fork location needs to be a parameter with a sensible default, not a
+  hardcoded path, and a missing fork should fail loudly rather than skip silently.
+- A skipped combination must be reported as skipped; silent reduction of the matrix is how
+  this happened.
+- If running the full matrix on every release is too slow, make the REDUCED set explicit
+  and still include 10.4 Win32 (the AV), a counted-interface test on 11 (the leak) and the
+  wrong-kind test on 12 -- those are the three combinations that currently catch real bugs.
+
+Acceptance criteria:
+- [ ] The suite executes on 10.4 Win32, 11 Win32/Win64, 12 Win32/Win64 and 13 Win32/Win64
+- [ ] The 10.4 Win64 gap is documented with its reason rather than silently omitted
+- [ ] `tools/tag-release.ps1` runs tests cross-version, not only the demo compile
+- [ ] A failing combination fails the release gate
+- [ ] The test badge summary names the toolchain(s) and platform(s) the result covers
+- [ ] The demo runs (not just compiles) as part of the gate
+- [ ] A skipped or unavailable combination is reported, never silently dropped
+---
+Title: The DUnitX runner exits 0 when the runner itself fails before any test runs
+Issue: #36
+Labels: bug, test
+Body:
+Found by an external review of 0290225 (0.7.58.0) and independently reproduced.
+
+`test/radNullable.Tests.dpr` wraps the whole run in a `try/except` that prints the
+exception and falls off the end:
+
+    except
+      on E: Exception do
+        System.Writeln(E.ClassName, ': ', E.Message);
+    end;
+
+`System.ExitCode` is only set inside the `try`, by the `if not results.AllPassed` line, so
+any failure BEFORE or DURING runner setup leaves the process exiting 0. Verified by
+passing an existing directory as the XML output file:
+
+    radNullable.Tests.exe -b -cm:Quiet -xml:adir
+    EInOutError: Unable to create directory
+    exit = 0
+
+Zero tests ran and the process reported success. Any script that trusts the process status
+-- which is exactly what `delphici-test.json`'s Test action and the release gate do -- sees
+a green run with no tests executed. That is strictly worse than a failing build, because it
+is indistinguishable from a passing one.
+
+Confirmed working for comparison: a genuine test failure does exit non-zero (`exit = 1`
+with the four real 10.4 Win32 failures), so only the runner-level path is broken.
+
+Fix: set a non-zero `System.ExitCode` in the exception handler. Use a code distinct from
+`EXIT_ERRORS` (1) so "the runner broke" is distinguishable from "tests failed" --
+DUnitX already reserves `EXIT_OPTIONS_ERROR` = 100 for the command-line case, so follow
+that convention.
+
+Implementation notes:
+- This file came from the ConsoleProject template, so the same defect is likely present in
+  every repo using that template. Worth fixing at the template too -- raise it separately
+  rather than quietly fixing only this copy.
+- Consider asserting in the gate that the test count is non-zero, so "ran nothing
+  successfully" cannot pass even if an exit code is missed somewhere else.
+
+Acceptance criteria:
+- [ ] A runner-level exception produces a non-zero exit code
+- [ ] The code is distinguishable from an ordinary test failure
+- [ ] Verified by reproducing the directory-as-XML-path case and checking the exit status
+- [ ] A genuine test failure still exits non-zero, and a clean run still exits 0
+- [ ] The pipeline/gate treats "zero tests executed" as a failure
+- [ ] The upstream ConsoleProject template defect is raised separately
+---
+Title: Release gate: the pipeline can rewrite tested source, the freshness check ignores the test badge, and -WhatIf is not a dry run
+Issue: #37
+Labels: bug, infra
+Body:
+Found by an external review of 0290225 (0.7.58.0) and confirmed by reading
+`delphici-test.json` and `tools/tag-release.ps1`. Three related defects in the release
+gate; each individually small, together they mean the gate does not prove what it claims.
+
+1. The pipeline can rewrite source AFTER the clean-tree precondition. The Format action in
+   `delphici-test.json` runs with `"check": false`, i.e. it MUTATES `source/`, and it runs
+   before the Build action. The clean-tree check happens earlier, in the script's
+   preconditions. The archive attached to the release is built with `git archive` from the
+   TAG. So the source that was tested can differ from the source that ships: a formatting
+   change would be applied, tested, and then not shipped. This clean run left the tree
+   intact, so nothing is wrong today -- it is latent. Fix by using check-only formatting
+   for releases (`"check": true`, failing if reformatting is needed), or by re-asserting
+   that the tested tree still matches HEAD after the pipeline.
+
+2. The freshness check covers only the coverage badge. Precondition 11 compares exactly
+   `assets/coverage/coverage-badge.svg`. The Test action added in 0290225 writes
+   `assets/test/test-badge.svg` and `assets/test/test-summary.md`, both tracked and both
+   linked from the README, and neither is checked. A stale test badge ships silently --
+   which matters more than usual given the badge currently advertises 102/102 for a single
+   toolchain. The reasoning recorded for excluding `CodeCoverage_Summary.md` (a timestamp
+   line makes it differ every run) should be checked against `test-summary.md` before
+   deciding whether to compare the summary or only the badge.
+
+3. `-WhatIf` is documented as mutating nothing, and does. The header says:
+
+       pwsh tools/tag-release.ps1 -Version 1.0.49.0 -WhatIf     # dry run, mutates nothing
+
+   `ShouldProcess` is only consulted at line ~423, but `Invoke-Git fetch --tags origin`
+   runs at line ~269 and `Invoke-DelphiCi -ConfigFile $ciConfig` at line ~313 -- both
+   unconditionally. So a dry run fetches tags and executes the whole pipeline, which
+   formats source and regenerates the tracked coverage and test artifacts. Either bring
+   those under `ShouldProcess` / skip them under `-WhatIf`, or correct the documented
+   promise. Silently mutating under `-WhatIf` is the worse of the two, because `-WhatIf`
+   is what a maintainer reaches for when unsure.
+
+Implementation notes:
+- Items 1 and 3 interact: if the pipeline is skipped under `-WhatIf`, the dry run no longer
+  demonstrates that the gate would pass, which is part of its value. Decide deliberately
+  and document which checks a dry run does and does not perform.
+- Related and NOT part of this ticket: `source/radNullable.Info.pas` is at 0.7.58.0 while
+  CHANGELOG.md stops at 0.7.55.0, so the version cannot currently be tagged. That is the
+  gate working as designed (a dry run stops at the missing section), not a defect -- it
+  just needs CHANGELOG entries written at release time.
+
+Acceptance criteria:
+- [ ] A release cannot test one version of the source and ship another
+- [ ] The test badge (and the summary, if a stable comparison is possible) is covered by
+      the freshness check
+- [ ] `-WhatIf` either mutates nothing, or the header accurately states what it does
+- [ ] Each precondition is verified by deliberately breaking it, per the rule already
+      recorded on #20 -- a check only ever seen to pass is not a check
+---
+Title: The release source archive ships a README whose logo, badges and doc links are all broken
+Issue: #38
+Labels: bug, infra, docs
+Body:
+Found by an external review of 0290225 (0.7.58.0) and confirmed by reading the archive
+manifest in `tools/tag-release.ps1`.
+
+The focused archive introduced by #21 contains:
+
+    source/radNullable.pas
+    source/radNullable.Rtti.pas
+    source/radNullable.Info.pas
+    LICENSE
+    README.md
+
+README.md is included so that "a copy unzipped into a vendor folder still explains itself a
+year later" (#21's own words). But every local asset it references is excluded, so in the
+archive the README renders with a broken logo and broken badges, and its link to the design
+invariants goes nowhere:
+
+    assets/brand/radnullabletypes-logo.svg      (the logo at the top)
+    assets/test/test-badge.svg                  (Tests badge)
+    assets/test/test-summary.md                 (its link target)
+    assets/coverage/coverage-badge.svg          (Coverage badge)
+    assets/coverage/CodeCoverage_Summary.md     (its link target)
+    docs/dev-note--design-invariants.md         (the "Design invariants" section link)
+
+The review rebuilt the 0.7.52.0 archive from the local tag and confirmed this. All six
+paths resolve fine in a full checkout, which is why it is invisible in normal use. The
+manifest also predates the Test action, so the two newest artifacts were never considered
+for inclusion at all.
+
+#21 explicitly asserts the entry list before attaching -- the check works, it just checks
+a list that does not satisfy the README it ships.
+
+Options (decide, do not pick silently):
+1. Include the referenced files. Costs a few KB and makes the archive self-contained,
+   which is what #21 was for. Adds `assets/` and `docs/` paths to the manifest and to the
+   asserted entry list.
+2. Rewrite the links for the archive -- point the badges and the invariant link at the
+   GitHub URLs for that tag. Keeps the archive to five entries and arguably reads better
+   offline (a badge image is noise in a vendor folder), but it means the archive's README
+   is no longer byte-identical to the repo's, so it has to be generated rather than copied,
+   which `git archive` cannot do on its own.
+
+Option 1 is the smaller change and keeps `git archive` as the mechanism.
+
+Implementation notes:
+- `git archive` honours `export-ignore`; none is set today, but #21 already flagged that
+  adding one later would silently change what ships -- worth re-checking as part of this.
+- The asserted entry list must be updated in step with the manifest, or the assertion
+  passes while the archive is still incomplete.
+- Whichever option is chosen, verify by unzipping the produced archive and actually
+  rendering the README, not by reading the manifest.
+
+Acceptance criteria:
+- [ ] The archived README has no broken image or link
+- [ ] The asserted entry list matches the manifest and fails when an entry is missing
+- [ ] The test badge and summary are either included or deliberately excluded with a
+      recorded reason
+- [ ] Verified by unzipping a produced archive and rendering the README
+- [ ] `-WhatIf` still reports what would be attached without building anything
+---
+Title: Documentation corrections found in the 0290225 review
+Issue: #39
+Labels: docs
+Body:
+Found by an external review of 0290225 (0.7.58.0). Each item below was checked against the
+repository or the platform before being filed. Grouped because they are all small, factual
+documentation fixes with no code impact; the two substantive documentation defects (the
+README ownership examples, and the invariant decisions for NaN and typed empty values) are
+filed separately.
+
+1. CONTRIBUTING.md is factually wrong about GitHub. It says:
+
+       This is a stated policy, not a technical restriction. GitHub provides no way to turn
+       pull requests off, or to disable forking, on a public repository, ...
+
+   The GitHub REST API reports `has_pull_requests` as a repository field (verified against
+   this repo: `has_pull_requests: true`), so pull requests CAN be disabled per repository.
+   The forking half of the sentence is still accurate -- `allow_forking` cannot be turned
+   off for a public repository. Keep the no-PR policy exactly as it is; the policy stands
+   on its own and does not need a platform justification. Simply drop the platform claim
+   rather than replacing it with a different one.
+
+2. The "Used in" issue form contradicts itself on consent.
+   `.github/ISSUE_TEMPLATE/used-in.yml` marks BOTH permission checkboxes `required: true`,
+   so the form cannot be submitted without agreeing to public README listing. CONTRIBUTING
+   describes listing as conditional ("entries are only listed in the README if you say you
+   are happy for them to be"), and the form's own purpose -- learning which Delphi versions
+   are in the field -- does not require consent to be listed. Make the listing consent
+   optional (an explicit opt-out), keep the authority-to-name checkbox required only when
+   listing is opted into, and add a reminder that issues are public, since someone
+   reporting commercial in-house usage may not realise that.
+
+3. The documented test command is not shell-portable. README and CONTRIBUTING both give:
+
+       /p:DCC_Define="$(DCC_Define);CI"
+
+   That works from cmd.exe but PowerShell interprets `$()` as a subexpression, and passing
+   the whole switch as one literal argument produces MSB1006. Give a form that works in
+   PowerShell, or state which shell it assumes. Note the house rule for appending rather
+   than replacing `DCC_Define` must be preserved by whatever replacement is given -- do not
+   "fix" it into `/p:DCC_Define="CI"`.
+
+4. README understates the test count: "A DUnitX suite with 90+ tests" -- there are 102.
+   Prefer wording that does not need updating every time a test is added, or keep it exact.
+
+5. README does not link the DUnitX fork the suite requires. CONTRIBUTING links
+   https://github.com/radprogrammer/Fork_DUnitX; the README's Tests section does not, so a
+   reader who starts there cannot build the suite. Link the fork, and the demo under
+   `projects/NullableDemo` while in there.
+
+6. Name the API being mirrored, in README "Equality and ordering" and in I-5. The chosen
+   null-first total ordering matches .NET `Nullable.Compare`, whereas C#'s LIFTED
+   RELATIONAL OPERATORS return false when either operand is null -- so a C# developer
+   reading `B < A` in Delphi will predict the wrong result unless told which of the two
+   .NET behaviours is being copied. I-5 already explains why a total order is needed; this
+   adds which .NET API it corresponds to.
+
+Implementation notes:
+- Item 1 is the only one with an external dependency; the `has_pull_requests` field was
+  confirmed against this repository's API response, not from memory.
+- Items 3, 4 and 5 all touch the README Tests section and CONTRIBUTING's "Building the
+  tests" section -- do them together.
+
+Acceptance criteria:
+- [ ] CONTRIBUTING no longer makes a false claim about GitHub, and the no-PR policy is
+      unchanged
+- [ ] The "Used in" form allows a submission that opts out of README listing, and warns
+      that issues are public
+- [ ] The documented test command works in the shell it is documented for
+- [ ] The test count is accurate or phrased so it cannot go stale
+- [ ] README links the DUnitX fork and the demo
+- [ ] README and I-5 name the .NET API whose ordering is mirrored, and the distinction
+      from C# lifted relational operators

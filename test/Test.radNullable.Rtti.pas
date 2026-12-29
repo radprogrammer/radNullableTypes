@@ -82,6 +82,13 @@ type
     [Test] procedure JSONToValueRejectsWrongKindForQuotedTargets;
     [Test] procedure JSONToValueRejectsMalformedDateTimeAndGuidText;
     [Test] procedure CompileTimeLayerWrapsTypeMismatches;
+
+    { #29. The string and char branches read AJSON.Value directly to keep the
+      tolerated number-as-token-text coercion, but TJSONValue.Value is an empty
+      string for a container -- so an object or an array was accepted and written
+      as a present empty value instead of being rejected. }
+    [Test] procedure JSONToValueRejectsContainersForScalarTargets;
+    [Test] procedure RejectedDecodePreservesExistingValue;
   end;
 
 implementation
@@ -1149,6 +1156,131 @@ begin
       TNullableRtti.ValueToJSON(TypeInfo(Integer), TValue.From<string>('not-a-number')).Free;
     end);
   Assert.IsTrue(LMsg.Contains('Integer'), 'a mismatched integer encode must name the target; got: ' + LMsg);
+end;
+
+procedure TNullableRttiTests.JSONToValueRejectsContainersForScalarTargets;
+var
+  LObj: TJSONObject;
+  LArr: TJSONArray;
+  LNum: TJSONNumber;
+
+  procedure AssertNames(const AMsg, ATypeName: string);
+  begin
+    Assert.IsTrue(AMsg.Contains(ATypeName), 'the target type must be named; got: ' + AMsg);
+    Assert.IsTrue(AMsg.Contains('TJSON'), 'the JSON kind must be named; got: ' + AMsg);
+  end;
+
+begin
+  { An object or an array has no scalar text: TJSONValue.Value returns ''. Before #29
+    both were accepted, so a wrong-shaped payload became a PRESENT empty string rather
+    than a rejection. }
+  LObj := TJSONObject.Create;
+  try
+    LObj.AddPair('x', TJSONNumber.Create(1));
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(string), LObj);
+      end), 'string');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Char), LObj);
+      end), 'Char');
+  finally
+    LObj.Free;
+  end;
+
+  LArr := TJSONArray.Create;
+  try
+    LArr.Add(1);
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(string), LArr);
+      end), 'string');
+
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Char), LArr);
+      end), 'Char');
+  finally
+    LArr.Free;
+  end;
+
+  { An EMPTY container must be rejected for the same reason, not because its text
+    happens to be empty -- the char branch would otherwise report "an empty JSON
+    string" for something that was never a string. }
+  LObj := TJSONObject.Create;
+  try
+    AssertNames(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Char), LObj);
+      end), 'Char');
+  finally
+    LObj.Free;
+  end;
+
+  { The tolerated scalar coercion is NOT narrowed: a JSON number still decodes into a
+    string field as its token text (#19's deliberate decision). This is the regression
+    guard for the fix above. }
+  LNum := TJSONNumber.Create(42);
+  try
+    Assert.AreEqual('42', TNullableRtti.JSONToValue(TypeInfo(string), LNum).AsString,
+      'a JSON number must still decode into a string field as its token text');
+    Assert.AreEqual('4', string(TNullableRtti.JSONToValue(TypeInfo(Char), LNum).AsType<Char>),
+      'a JSON number must still decode into a char field as its first token character');
+  finally
+    LNum.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.RejectedDecodePreservesExistingValue;
+var
+  LObj: TJSONObject;
+  LNullable: TNullableString;
+  LTri: TTriStateString;
+begin
+  { The point of #29 is data preservation, not just the exception class: a rejected
+    decode must leave the destination exactly as it was. Asserting only that something
+    raised would still pass if the field had already been overwritten. }
+  LObj := TJSONObject.Create;
+  try
+    LObj.AddPair('x', TJSONNumber.Create(1));
+
+    // Compile-time layer: the assignment never happens, so the old value survives.
+    LNullable := 'original';
+    try
+      LNullable := TNullableRtti.FromJSON<string>(LObj);
+      Assert.Fail('a JSON object must not decode into a TNullable<string>');
+    except
+      on E: ENullableConversion do
+        ; // expected
+    end;
+    Assert.IsTrue(LNullable.HasValue, 'a rejected decode must not clear the nullable');
+    Assert.AreEqual('original', LNullable.Value, 'a rejected decode must not overwrite the nullable');
+
+    { Runtime tri-state layer -- the case the ticket was filed for. TriStateFromJSON
+      evaluates JSONToValue BEFORE calling SetTriStateValue, so the raise happens
+      before any field write. This pins that ordering. }
+    LTri := 'original';
+    try
+      TNullableRtti.TriStateFromJSON(TypeInfo(TTriStateString), @LTri, LObj);
+      Assert.Fail('a JSON object must not decode into a TTriState<string>');
+    except
+      on E: ENullableConversion do
+        ; // expected
+    end;
+    Assert.IsTrue(LTri.HasValue, 'a rejected decode must leave the tri-state in the Value state');
+    Assert.AreEqual('original', LTri.Value, 'a rejected decode must not overwrite the tri-state');
+  finally
+    LObj.Free;
+  end;
 end;
 
 initialization

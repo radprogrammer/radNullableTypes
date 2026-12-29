@@ -3,6 +3,10 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.59.0
+- Fix: a JSON object or array decoding into a string or character field is now rejected instead of silently overwriting the destination with an empty string. The string and char branches of `JSONToValue` read `AJSON.Value` directly so that a JSON number still decodes as its token text (deliberate, see #19), but `TJSONValue.Value` returns an empty string for a container -- so a structurally wrong payload was accepted and marked present rather than refused. On a `TTriState<T>` PATCH surface that erased stored data with nothing for a caller handling `ENullableConversion` to catch. A new `ScalarText` guard rejects the two container kinds and nothing else, so every scalar coercion the decoder already tolerated is unchanged.
+[#29](https://github.com/radprogrammer/radNullableTypes/issues/29)
+
 ## v0.7.55.0
 - Add test badge to readme
 

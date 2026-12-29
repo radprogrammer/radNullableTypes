@@ -124,6 +124,7 @@ type
     class function NumericText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function StringText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean; static;
+    class function ScalarText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
   public
     /// <summary>
     ///   Describes a type, returning a record whose IsNullable is False when
@@ -904,6 +905,26 @@ begin
       [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
 end;
 
+class function TNullableRtti.ScalarText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string;
+begin
+  { Companion to NumericText / StringText for the string and character branches. Those
+    read AJSON.Value directly rather than requiring a TJSONString, because a JSON number
+    decoding into a string field as its token text is tolerated behaviour that #19
+    deliberately kept. The hazard is that TJSONValue.Value returns an EMPTY STRING for a
+    TJSONObject and a TJSONArray, so a structurally wrong payload was not rejected -- it
+    silently overwrote the destination with '' and marked it present. On a PATCH surface
+    (what TTriState<T> exists for) that erases stored data with nothing for a caller
+    handling ENullableConversion to catch.
+
+    Containers are the ONLY kinds excluded here. Every scalar coercion the decoder
+    already tolerated -- a number, a bool -- still reaches AJSON.Value unchanged; this
+    widens nothing and narrows only the two kinds that have no scalar text at all. }
+  if (AJSON is TJSONObject) or (AJSON is TJSONArray) then
+    raise ENullableConversion.CreateFmt('Cannot decode a %s as %s; a JSON scalar was expected',
+      [AJSON.ClassName, TypeNameOf(ATypeInfo)]);
+  Result := AJSON.Value;
+end;
+
 class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue;
 var
   LText: string;
@@ -1025,17 +1046,24 @@ begin
       end;
 
     tkString, tkLString, tkWString, tkUString:
-      { AJSON.Value (not StringText) on purpose: a JSON number decodes into a string
-        field as its token text, which is existing tolerated behaviour. Only the cast
-        is guarded, so a failure raises ENullableConversion instead of EInvalidCast. }
-      if not TValue.From<string>(AJSON.Value).TryCast(ATypeInfo, Result) then
-        raise ENullableConversion.CreateFmt('Cannot decode "%s" as %s', [AJSON.Value, TypeNameOf(ATypeInfo)]);
+      begin
+        { ScalarText (not StringText) on purpose: a JSON number decodes into a string
+          field as its token text, which is existing tolerated behaviour. ScalarText
+          keeps that tolerance and only rejects the container kinds, whose .Value is an
+          empty string (#29). Only the cast is guarded beyond that, so a failure raises
+          ENullableConversion instead of EInvalidCast. }
+        LText := ScalarText(ATypeInfo, AJSON);
+        if not TValue.From<string>(LText).TryCast(ATypeInfo, Result) then
+          raise ENullableConversion.CreateFmt('Cannot decode "%s" as %s', [LText, TypeNameOf(ATypeInfo)]);
+      end;
 
     tkChar, tkWChar:
       begin
         { A TValue holding a string will not Cast to a character type, so take
-          the first character explicitly. }
-        LText := AJSON.Value;
+          the first character explicitly. A container is rejected by ScalarText rather
+          than falling through to the empty-string guard below, which would otherwise
+          report "an empty JSON string" for a payload that was never a string (#29). }
+        LText := ScalarText(ATypeInfo, AJSON);
         if LText.IsEmpty then
           raise ENullableConversion.CreateFmt('Cannot decode an empty JSON string as %s', [TypeNameOf(ATypeInfo)]);
         Result := TValue.FromOrdinal(ATypeInfo, Ord(LText.Chars[0]));
