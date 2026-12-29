@@ -2264,6 +2264,7 @@ Acceptance criteria:
 ---
 Title: TNullable<T> equality for ByteBool / WordBool / LongBool diverges from Delphi's own = operator
 Issue: #41
+Status: closed
 Labels: bug, design
 Body:
 Raised by the implementation note on #31, which asked whether the comparison itself needed
@@ -2333,3 +2334,68 @@ Acceptance criteria:
       passes regardless of the behaviour and proves nothing
 - [ ] Plain `Boolean` comparison is unchanged either way
 - [ ] The #31 round-trip guarantee still holds
+---
+Title: Decide whether ByteBool / WordBool / LongBool get declared aliases and join the alias contract walk
+Issue: #42
+Labels: enhancement, design, test
+Body:
+Surfaced while completing #41. Not a defect -- a scope decision about how first-class the
+extended Boolean types are, with a measurable side effect on the coverage report.
+
+Current position: `IsBooleanType` in radNullable.Rtti names `Boolean`, `ByteBool`,
+`WordBool` and `LongBool`, so all four are advertised and supported. #31 fixed their JSON
+round trip and #41 fixed their equality, ordering and hashing, so they now behave
+correctly end to end. But only `Boolean` has a declared alias -- there is no
+`TNullableByteBool`, `TNullableWordBool` or `TNullableLongBool` -- and so they are absent
+from the alias block, from the named comparer-accessor set, and from the alias contract
+walk in Test.radNullable.Aliases.
+
+The measurable consequence, confirmed with the coverage database rather than inferred:
+12 lines of the #41 normalisation path in radNullable.pas report 0 hits while being
+fully exercised by tests. In Delphi each closed generic is separately generated code
+attributed to the unit that forced its generation, and the coverage config narrows
+measurement to the three shipped units. `TNullable<LongBool>` is instantiated in the test
+unit, so its bodies are attributed there and filtered out; radNullable.pas has no
+extended-Boolean instantiation of its own to attribute them to. That dropped the public
+badge from 98.0 percent to 95.8 percent, with radNullable.pas reading 93.8 percent
+(195 of 208) against 99.5 percent before. The code is tested -- disabling `IsBoolFamily`
+makes `BoolFamilyComparesAnyNonZeroAsTrue` fail -- so this is purely attribution.
+
+This is the same effect #18 documented from the other direction: declaring an alias is
+what pulled the other 22 instantiations into radNullable.pas and took it to 99.5 percent
+in the first place.
+
+Options:
+
+1. Declare the three aliases and add them to the alias contract walk. Defensible on its
+   own merits rather than as a coverage trick: the alias block's stated rationale is that
+   a named type is easier to register with a serializer than an open generic, which
+   applies to these exactly as it does to the eleven existing ones, and they are already
+   supported surface. Closes the attribution gap as a side effect and restores the badge.
+   Costs three public type names and three more contract walks.
+
+2. Leave the alias set as it is and accept the reported figure, with the artifact recorded
+   where a reader will find it (it is currently noted next to the tests in
+   Test.radNullable.Core). Smallest API, but the public badge understates coverage by
+   roughly two points for a reason no reader of the badge can see.
+
+3. Narrow instead: drop the extended types from `IsBooleanType`. Rejected as stated here
+   because it would discard the working JSON mapping #31 added, but recorded so the option
+   is not silently lost.
+
+Note #15 deliberately scoped the NAMED COMPARER ACCESSOR set and said to revisit only on a
+demonstrated need; whether that reasoning also governs the alias block is part of what
+needs deciding. If option 1 is taken, decide at the same time whether the named comparer
+accessors (`NullableByteBoolComparer` and friends) follow, or whether those stay reachable
+only through the generic `TNullableComparer<T>.DefaultEquality`.
+
+Acceptance criteria:
+- [ ] A decision is recorded, with its reasoning, before any code change
+- [ ] If the aliases are added: each walks the full contract in Test.radNullable.Aliases,
+      `AliasesDenoteTheExercisedInstantiations` pins them to their instantiations, and the
+      decision on the named comparer accessors is recorded too
+- [ ] If the aliases are added: radNullable.pas coverage returns to its previous level and
+      the 12 attribution-only lines are no longer reported as missed
+- [ ] If the current set is kept: the understated badge is explained somewhere a reader of
+      the coverage artifacts will see it, not only in a test-unit comment
+- [ ] Either way, the #31 and #41 guarantees still hold on all eight combinations

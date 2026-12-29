@@ -102,6 +102,17 @@ type
     procedure SetValue(const AValue: T);
     function GetIsNull: Boolean; inline;
     class function TypeName: string; static;
+
+    { Boolean-family normalisation -- see the I-5 addendum. ByteBool / WordBool /
+      LongBool treat ANY non-zero value as true, and Delphi's own `=` honours that,
+      but the RTL comparers compare them bitwise. Cached per closed instantiation so
+      the type test happens once, not on every comparison. 0 = not yet determined,
+      1 = one of the three, 2 = anything else. A benign race just recomputes the same
+      answer, so no lock is needed (the same reasoning as TNullableComparer's
+      singleton). }
+    class var FBoolFamily: Integer;
+    class function IsBoolFamily: Boolean; static;
+    class function BoolIsTrue(const AValue: T): Boolean; static;
   public
     /// <summary>
     ///   Guarantees that a newly declared TNullable<T> reads as null. Without
@@ -396,6 +407,44 @@ begin
     Result := 'T';
 end;
 
+class function TNullable<T>.IsBoolFamily: Boolean;
+var
+  LInfo: PTypeInfo;
+begin
+  if FBoolFamily = 0 then
+  begin
+    LInfo := TypeInfo(T);
+    { Plain Boolean is deliberately excluded: its declared range is 0..1, so a value
+      outside it is undefined rather than another representation of true, and Delphi's
+      `=` on Boolean compares ordinals rather than truthiness. See the I-5 addendum. }
+    if (LInfo <> nil) and ((LInfo = TypeInfo(ByteBool)) or (LInfo = TypeInfo(WordBool)) or
+      (LInfo = TypeInfo(LongBool))) then
+      FBoolFamily := 1
+    else
+      FBoolFamily := 2;
+  end;
+  Result := FBoolFamily = 1;
+end;
+
+class function TNullable<T>.BoolIsTrue(const AValue: T): Boolean;
+var
+  LByte: PByte;
+  I: Integer;
+begin
+  { Any non-zero byte means true -- exactly the rule the language operator applies, and
+    width-agnostic, so there is no per-size branch to get wrong (and no unreachable arm
+    for a size that cannot occur). Only ever called for the three types IsBoolFamily
+    accepts, which are 1, 2 and 4 bytes wide.
+
+    A raw byte scan rather than a TValue: the core unit must not pull in System.Rtti --
+    keeping it out is the whole reason radNullable.Rtti is a separate unit. }
+  LByte := @AValue;
+  for I := 0 to SizeOf(T) - 1 do
+    if LByte[I] <> 0 then
+      Exit(True);
+  Result := False;
+end;
+
 procedure TNullable<T>.Clear;
 begin
   FValue := Default(T);
@@ -451,12 +500,18 @@ begin
     Exit(False);
   if not FHasValue then
     Exit(True); // both null
+  if IsBoolFamily then
+    Exit(BoolIsTrue(FValue) = BoolIsTrue(AOther.FValue)); // I-5 addendum
   Result := TEqualityComparer<T>.Default.Equals(FValue, AOther.FValue);
 end;
 
 function TNullable<T>.Equals(const AValue: T): Boolean;
 begin
-  Result := FHasValue and TEqualityComparer<T>.Default.Equals(FValue, AValue);
+  if not FHasValue then
+    Exit(False);
+  if IsBoolFamily then
+    Exit(BoolIsTrue(FValue) = BoolIsTrue(AValue)); // I-5 addendum
+  Result := TEqualityComparer<T>.Default.Equals(FValue, AValue);
 end;
 
 function TNullable<T>.CompareTo(const AOther: TNullable<T>): Integer;
@@ -464,7 +519,14 @@ begin
   if FHasValue then
   begin
     if AOther.FHasValue then
-      Result := TComparer<T>.Default.Compare(FValue, AOther.FValue)
+    begin
+      if IsBoolFamily then
+        { False < True, matching TComparer<Boolean>.Default, so the extended types order
+          the same way the plain Boolean does. See the I-5 addendum. }
+        Result := Ord(BoolIsTrue(FValue)) - Ord(BoolIsTrue(AOther.FValue))
+      else
+        Result := TComparer<T>.Default.Compare(FValue, AOther.FValue);
+    end
     else
       Result := 1;  // value > null
   end
@@ -478,6 +540,13 @@ function TNullable<T>.GetHashCode: Integer;
 begin
   if not FHasValue then
     Exit(0);
+  if IsBoolFamily then
+    { Hash the NORMALISED truth value, so two values that Equals now calls equal also
+      hash equal -- the half of the I-5 addendum that makes dictionary keying work.
+      Routed through the Boolean comparer rather than returning 0/1 directly, so a
+      TNullable<LongBool> holding true hashes the same as a TNullable<Boolean> holding
+      true instead of inventing a second hash for the same logical value. }
+    Exit(TEqualityComparer<Boolean>.Default.GetHashCode(BoolIsTrue(FValue)));
   Result := TEqualityComparer<T>.Default.GetHashCode(FValue);
 end;
 

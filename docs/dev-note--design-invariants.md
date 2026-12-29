@@ -143,6 +143,32 @@ Nullables become unusable as keys/sort keys (a partial order breaks sorted
 collections); code that assumes .NET semantics gets surprising results; and if the
 ordering operators stop deriving from `CompareTo` they can disagree with each other.
 
+Addendum -- a wrapped value compares the way the LANGUAGE compares it (#41):
+
+`TNullable<T>` must not disagree with `T` about whether two values are equal. For all
+but one family of types that follows automatically from delegating to
+`TEqualityComparer<T>.Default` / `TComparer<T>.Default`. The exception is `ByteBool`,
+`WordBool` and `LongBool`, whose documented contract is that ANY non-zero value is
+true: Delphi's own `=` operator honours that, while the RTL comparers compare them
+bitwise. So a canonical True (all-bits-set, which is what the compiler builds) measured
+as unequal to a foreign true of 1 -- unequal, differently hashed, non-zero `CompareTo`,
+and a missed dictionary lookup -- while the bare `LongBool` reported them equal.
+
+`Equals`, `CompareTo` and `GetHashCode` therefore normalise those three types to
+false/true before comparing, so any non-zero equals any non-zero, hashes alike, and
+compares 0. The three members are normalised TOGETHER by rule: fixing equality alone
+would leave the hash inconsistent with it, which is worse than the original divergence.
+
+Plain `Boolean` is deliberately NOT normalised. Its declared range is 0..1, so a value
+outside that range is undefined rather than "a true with another representation", and
+Delphi's `=` on `Boolean` compares ordinals rather than truthiness. Normalising it would
+be inventing semantics the language does not have.
+
+Note this is a rule about the VALUE axis only; it does not touch null-vs-value, so
+`null` still equals `null` and still sorts below every value for these types too. Where
+a foreign representation comes from, now that the JSON decoder produces the canonical
+form (#31): a Windows `BOOL`, an FFI boundary, or mapped memory.
+
 ---
 
 ## I-6: Initialize sets only FHasValue and never touches FValue
@@ -202,6 +228,11 @@ and `DefaultOrdering` return shared singletons, and the named scalar set
 They are thin accessors over `TNullableComparer<T>`; all equality/ordering logic still
 lives in the record members (I-5) and the comparer, so no new comparison semantics are
 introduced.
+
+This is also why the Boolean-family normalisation in I-5 needed no change here: the
+comparer delegates to `Equals` / `GetHashCode` / `CompareTo`, so it inherited the fix
+rather than needing its own copy. A reader adding type-specific behaviour should put it
+in the record members for the same reason.
 
 ---
 

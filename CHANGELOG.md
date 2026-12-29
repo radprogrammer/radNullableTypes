@@ -3,6 +3,11 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.63.0
+- Fix: `TNullable<ByteBool>`, `TNullable<WordBool>` and `TNullable<LongBool>` no longer disagree with the bare value about equality. Those three types treat ANY non-zero value as true and Delphi's own `=` operator honours that, but the RTL comparers compare them bitwise -- so a canonical True (all-bits-set, which is what the compiler builds) measured as unequal to a foreign true of `1`, with a different hash, a non-zero `CompareTo` and a missed dictionary lookup, while the bare `LongBool` reported the two equal. `Equals`, `CompareTo` and `GetHashCode` now normalise those three types together; fixing equality alone would have left the hash inconsistent with it. Plain `Boolean` is deliberately untouched, since its declared range is 0..1 and a value outside it is undefined rather than another representation of true. Recorded as an addendum to invariant I-5. A foreign representation reaches a field from a Windows `BOOL`, an FFI boundary or mapped memory -- the library's own JSON decoder has produced the canonical form since v0.7.62.0.
+[#41](https://github.com/radprogrammer/radNullableTypes/issues/41)
+- Note: the coverage figure drops from 98.0% to 95.8% without any code going untested. Twelve lines of the above are reported as unhit purely because of how Delphi attributes closed generics -- see [#42](https://github.com/radprogrammer/radNullableTypes/issues/42), which tracks the decision that would close the gap.
+
 ## v0.7.62.0
 - Fix: `TNullable<ByteBool>`, `TNullable<WordBool>` and `TNullable<LongBool>` now survive a JSON round-trip with equality intact. `IsBooleanType` accepts all four Boolean types, but the extended three represent True as all-bits-set rather than 1, and the decoder stored `Ord(True)` -- producing a value that tested as true while comparing unequal to the original, which breaks the core equality guarantee (I-5). The decoder now asks the compiler for the requested type's own representation instead of assuming, so this cannot drift if the convention ever changes. The wire form was always correct, which is why a test asserting only the emitted JSON passed throughout; the new tests assert equality AND the decoded representation. Plain `Boolean` is unchanged.
 [#31](https://github.com/radprogrammer/radNullableTypes/issues/31)

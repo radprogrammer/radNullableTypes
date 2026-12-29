@@ -71,6 +71,12 @@ type
     // I-8 : TNullableComparer as a dictionary key
     [Test] procedure ComparerWorksAsDictionaryKey;
 
+    { I-5 addendum (#41) : ByteBool / WordBool / LongBool treat ANY non-zero as true,
+      as Delphi's own `=` does, so the nullable must not disagree with the bare value.
+      Equality, ordering and hashing are normalised together. }
+    [Test] procedure BoolFamilyComparesAnyNonZeroAsTrue;
+    [Test] procedure BoolFamilyNormalisationLeavesOtherTypesAlone;
+
     // Named aliases smoke
     [Test] procedure NamedAliasBehavesAsNullable;
   end;
@@ -389,6 +395,140 @@ begin
   Assert.AreEqual(5, N.Value);
   N := NullValue;
   Assert.IsTrue(N.IsNull);
+end;
+
+{ Builds a "true" with the raw bit pattern 1 rather than the all-bits-set form the
+  compiler produces. Written byte-wise through a typed pointer ON PURPOSE: writing
+  `LongBool(1)` as a literal lets the compiler fold the later comparison, and a folded
+  test reports success whatever the implementation does. That is not hypothetical -- an
+  early probe for #31 was misled exactly this way. }
+procedure MakeForeignTrue(ADest: Pointer; ASize: Integer);
+var
+  LRaw: Integer;
+begin
+  LRaw := 1;
+  Move(LRaw, ADest^, ASize);
+end;
+
+{ COVERAGE NOTE -- these two tests exercise code that the coverage report shows as
+  UNCOVERED, and the report is the thing that is wrong. In Delphi each closed generic is
+  separately generated code attributed to the unit that forced its generation, and the
+  coverage config narrows measurement to the three shipped units
+  (`-u radNullable -u radNullable.Rtti -u radNullable.Info`). `TNullable<LongBool>` and
+  friends are instantiated HERE, so their generated bodies are attributed to this test
+  unit and filtered out, while `radNullable.pas` declares no extended-Boolean alias and
+  therefore has no instantiation of its own that reaches the normalisation path. The
+  result is 12 lines in radNullable.pas reading as 0 hits while being fully tested --
+  verified by disabling IsBoolFamily and watching BoolFamilyComparesAnyNonZeroAsTrue
+  fail. This is the same attribution effect #18 documented, seen from the other side.
+  Declaring TNullableByteBool / TNullableWordBool / TNullableLongBool would move the
+  attribution into radNullable.pas and close the gap, but that is a public API decision
+  rather than a test change -- see issue #42. }
+
+procedure TNullableCoreTests.BoolFamilyComparesAnyNonZeroAsTrue;
+var
+  LByteC, LByteF: ByteBool;
+  LWordC, LWordF: WordBool;
+  LLongC, LLongF: LongBool;
+
+  procedure CheckLong(const AName: string; const ACanonical, AForeign: LongBool);
+  var
+    A, B: TNullable<LongBool>;
+    LDict: TDictionary<TNullable<LongBool>, Integer>;
+  begin
+    A := ACanonical;
+    B := AForeign;
+    Assert.IsTrue(A.Equals(B), AName + ': two non-zero values must be Equals');
+    Assert.IsTrue(A.Equals(AForeign), AName + ': the Equals(T) overload must agree');
+    Assert.IsTrue(A = B, AName + ': the equality operator must agree');
+    Assert.IsFalse(A <> B, AName + ': the inequality operator must agree');
+    Assert.AreEqual(0, A.CompareTo(B), AName + ': two non-zero values must compare equal');
+    Assert.AreEqual(A.GetHashCode, B.GetHashCode, AName + ': equal values must hash equal');
+
+    LDict := TDictionary<TNullable<LongBool>, Integer>.Create(
+      TNullableComparer<LongBool>.DefaultEquality);
+    try
+      LDict.Add(A, 1);
+      Assert.IsTrue(LDict.ContainsKey(B), AName + ': a semantically equal key must be found');
+    finally
+      LDict.Free;
+    end;
+  end;
+
+  procedure CheckOrdering(const ATrue, AFalse: LongBool);
+  var
+    T, F, LNull: TNullable<LongBool>;
+  begin
+    T := ATrue;
+    F := AFalse;
+    LNull := NullValue;
+    Assert.IsTrue(F.CompareTo(T) < 0, 'False must sort below True');
+    Assert.IsTrue(T.CompareTo(F) > 0, 'True must sort above False');
+    Assert.IsFalse(T.Equals(F), 'True must not equal False');
+    // The null axis is untouched by the value-axis normalisation.
+    Assert.IsTrue(LNull.CompareTo(F) < 0, 'null must still sort below False');
+    Assert.IsTrue(F.CompareTo(LNull) > 0, 'False must still sort above null');
+    Assert.IsFalse(F.Equals(LNull), 'a value must still not equal null');
+  end;
+
+var
+  LFalse: LongBool;
+begin
+  LByteC := True;  MakeForeignTrue(@LByteF, SizeOf(ByteBool));
+  LWordC := True;  MakeForeignTrue(@LWordF, SizeOf(WordBool));
+  LLongC := True;  MakeForeignTrue(@LLongF, SizeOf(LongBool));
+
+  { Confirm the operands really do differ in representation, or the rest of this test
+    would be asserting nothing. }
+  Assert.AreNotEqual(PByte(@LByteC)^, PByte(@LByteF)^, 'ByteBool operands must differ bitwise');
+  Assert.AreNotEqual(PWord(@LWordC)^, PWord(@LWordF)^, 'WordBool operands must differ bitwise');
+  Assert.AreNotEqual(PCardinal(@LLongC)^, PCardinal(@LLongF)^, 'LongBool operands must differ bitwise');
+
+  CheckLong('LongBool', LLongC, LLongF);
+
+  { ByteBool and WordBool go through the same generic code, so one full surface sweep on
+    LongBool plus an equality/hash check here is enough to prove each instantiation is
+    generated correctly without restating every assertion three times. }
+  Assert.IsTrue(TNullable<ByteBool>.Create(LByteC).Equals(LByteF), 'ByteBool must normalise');
+  Assert.AreEqual(TNullable<ByteBool>.Create(LByteC).GetHashCode,
+                  TNullable<ByteBool>.Create(LByteF).GetHashCode, 'ByteBool must hash alike');
+  Assert.IsTrue(TNullable<WordBool>.Create(LWordC).Equals(LWordF), 'WordBool must normalise');
+  Assert.AreEqual(TNullable<WordBool>.Create(LWordC).GetHashCode,
+                  TNullable<WordBool>.Create(LWordF).GetHashCode, 'WordBool must hash alike');
+
+  LFalse := False;
+  CheckOrdering(LLongC, LFalse);
+end;
+
+procedure TNullableCoreTests.BoolFamilyNormalisationLeavesOtherTypesAlone;
+var
+  LB1, LB2: TNullable<Boolean>;
+  LI1, LI2: TNullable<Integer>;
+  LS1, LS2: TNullable<string>;
+begin
+  { Plain Boolean is excluded by design: its range is 0..1, so a value outside it is
+    undefined rather than another spelling of true, and Delphi's `=` on Boolean compares
+    ordinals. Ordinary behaviour must be untouched. }
+  LB1 := True;
+  LB2 := True;
+  Assert.IsTrue(LB1.Equals(LB2), 'Boolean True must equal Boolean True');
+  Assert.AreEqual(LB1.GetHashCode, LB2.GetHashCode, 'equal Booleans must hash equal');
+  LB2 := False;
+  Assert.IsFalse(LB1.Equals(LB2), 'Boolean True must not equal False');
+  Assert.IsTrue(LB2.CompareTo(LB1) < 0, 'Boolean False must sort below True');
+
+  { And a couple of unrelated types, to prove the new branch is not swallowing them. }
+  LI1 := 5; LI2 := 5;
+  Assert.IsTrue(LI1.Equals(LI2), 'Integer equality must be unaffected');
+  LI2 := 6;
+  Assert.IsFalse(LI1.Equals(LI2), 'Integer inequality must be unaffected');
+  Assert.IsTrue(LI1.CompareTo(LI2) < 0, 'Integer ordering must be unaffected');
+
+  LS1 := 'alpha'; LS2 := 'alpha';
+  Assert.IsTrue(LS1.Equals(LS2), 'string equality must be unaffected');
+  Assert.AreEqual(LS1.GetHashCode, LS2.GetHashCode, 'equal strings must hash equal');
+  LS2 := 'beta';
+  Assert.IsFalse(LS1.Equals(LS2), 'string inequality must be unaffected');
 end;
 
 initialization
