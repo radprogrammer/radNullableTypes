@@ -952,9 +952,23 @@ begin
     large longs to preserve precision, so a numeric field may legitimately arrive
     as a JSON string. Anything else is a genuine kind mismatch -- raise the unit's
     own exception rather than letting a hard "as TJSONNumber" cast leak an
-    EInvalidCast to the caller. }
+    EInvalidCast to the caller.
+
+    THE NUMBER IS READ THROUGH ToJSON, NOT Value, and that is load-bearing rather than a
+    style choice. On 10.4 Sydney the Value accessor does not hand back the token -- it
+    RENDERS the parsed number -- so a node parsed from 123456789012345.6789 reads back as
+    "123456789012346", and High(UInt64) comes back as text TryStrToUInt64 rejects, the
+    accessor having already tried to render it as a signed integer. That defeats the
+    exact-decimal-text strategy for Currency and UInt64 before TryStrToCurr /
+    TryStrToUInt64 ever see the digits (#25). ToJSON returns the token verbatim on every
+    supported version; the serialised side was never at fault.
+
+    A TJSONString must still be read through Value: its ToJSON would wrap the digits back
+    in the quotes the #7 tolerance exists to see past. The order of these two tests is
+    also load-bearing on 10.4-12, where TJSONNumber DESCENDS from TJSONString (#27) and
+    so satisfies both. }
   if AJSON is TJSONNumber then
-    Result := TJSONNumber(AJSON).Value
+    Result := TJSONNumber(AJSON).ToJSON
   else if AJSON is TJSONString then
     Result := TJSONString(AJSON).Value
   else

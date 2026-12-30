@@ -44,6 +44,7 @@ type
     [Test] procedure JsonDecodeToleratesQuotedNumerics;  // #7
     [Test] procedure JsonDecodeKindMismatchRaisesCleanly; // #7
     [Test] procedure JsonRoundTripUInt64AboveDoublePrecision;
+    [Test] procedure JsonDecodesLiteralWireNumbers;   // #25
     [Test] procedure JsonRoundTripSignedInt64AndDouble;
     [Test] procedure JsonRoundTripDateTime;
     [Test] procedure JsonRoundTripDate;
@@ -581,11 +582,44 @@ begin
   LU := High(UInt64); // 18446744073709551615 -- exceeds Int64 and Double precision
   J := TNullableRtti.ValueToJSON(TypeInfo(UInt64), TValue.From<UInt64>(LU));
   try
-    Assert.AreEqual('18446744073709551615', (J as TJSONNumber).Value,
+    { Asserted through ToJSON, not Value. On 10.4 Sydney the Value accessor renders the
+      number rather than returning the token and cannot represent a UInt64 above
+      High(Int64) at all, so this assertion used to fail on the SERIALISED form and
+      report it as a decode defect -- the encode half was correct throughout (#25). }
+    Assert.AreEqual('18446744073709551615', (J as TJSONNumber).ToJSON,
       'UInt64 must serialise via decimal text, not a lossy Double');
     Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(UInt64), J).AsUInt64 = LU);
   finally
     J.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonDecodesLiteralWireNumbers;
+var
+  LRoot: TJSONValue;
+  LObj: TJSONObject;
+begin
+  { Wire input this unit did not produce. Every other numeric check in this fixture
+    encodes with ValueToJSON and then decodes the node it got back, so an encoder and a
+    decoder agreeing on a WRONG format would leave both passing. #25 was that hazard from
+    the other side -- the serialised token was correct the whole time and only the decode
+    was broken -- so parsing a literal payload, with this unit's encoder out of the loop
+    entirely, is what makes the guarantee a wire-format one rather than a self-consistency
+    one.
+
+    The two values are the ones #25 actually corrupted: a 4-decimal Currency with more
+    significant digits than a Double can hold, and a UInt64 above High(Int64). }
+  LRoot := TJSONObject.ParseJSONValue('{"amount":123456789012345.6789,"ticks":18446744073709551615}');
+  Assert.IsNotNull(LRoot, 'the literal payload must parse');
+  try
+    LObj := LRoot as TJSONObject;
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Currency), LObj.Values['amount']).AsCurrency =
+      StrToCurr('123456789012345.6789', TFormatSettings.Invariant),
+      'an exact 4-decimal Currency must decode from a literal JSON number');
+    Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(UInt64), LObj.Values['ticks']).AsUInt64 = High(UInt64),
+      'High(UInt64) must decode from a literal JSON number');
+  finally
+    LRoot.Free;
   end;
 end;
 
@@ -669,6 +703,12 @@ begin
     AsCurrency->Double->AsCurrency path corrupted this; CurrToStr/StrToCurr keeps
     it exact. Currency '=' is an exact fixed-point comparison. }
   LCur := StrToCurr('123456789012345.6789', TFormatSettings.Invariant);
+  { The ENCODE half, pinned on its own rather than only through the round trip. #25 was
+    purely a decode defect -- the serialised token was correct on every version the whole
+    time -- and an assertion on the emitted text is what stops an encoder and a decoder
+    from later agreeing on a wrong format and both passing. }
+  Assert.AreEqual('123456789012345.6789', CaptureJson(TypeInfo(Currency), TValue.From<Currency>(LCur)),
+    'Currency must serialise as its exact 4-decimal text');
   J := TNullableRtti.ValueToJSON(TypeInfo(Currency), TValue.From<Currency>(LCur));
   try
     Assert.IsTrue(TNullableRtti.JSONToValue(TypeInfo(Currency), J).AsCurrency = LCur,
@@ -1594,12 +1634,8 @@ var
   LJustAboveOne, LOne: Double;
   LExt, LExtBack: Extended;
   LExtText: string;
-{$IF CompilerVersion > 34.0}
-  { Both live only in the round-trip block below, which 10.4 Sydney excludes -- declared
-    inside the same conditional so that build does not get an unused-variable hint. }
   LRoundTripped: Double;
   LNum: TJSONNumber;
-{$IFEND}
 begin
   { The defect: TJSONNumber.Create(Double) rendered fewer significant digits than the type
     carries, so the Double immediately above 1 came out as "1" and the value was gone.
@@ -1633,12 +1669,10 @@ begin
   Assert.IsTrue(Double(LExtBack) = Double(LExt),
     'an Extended must round-trip to Double precision, which is what is promised');
 
-{$IF CompilerVersion > 34.0}
-  { End-to-end exactness, which needs a sound DECODER as well as this encoder. Excluded on
-    10.4 Sydney only: there TJSONNumber.Value normalises the token back to "1" regardless
-    of what was emitted, which is issue #25 and not this one -- verified by reading the
-    same node through .ToJSON, which returns the full text. Once #25 lands this guard
-    should come off. }
+  { End-to-end exactness, which needs a sound DECODER as well as this encoder. This block
+    used to be excluded on 10.4 Sydney, where TJSONNumber.Value normalised the token back
+    to "1" regardless of what was emitted; that was #25, now fixed by reading the node
+    through ToJSON, so the guard is gone and every supported version runs it. }
   LNum := TJSONNumber.Create('1.0000000000000002');
   try
     LRoundTripped := TNullableRtti.FromJSON<Double>(LNum).Value;
@@ -1647,7 +1681,6 @@ begin
   end;
   Assert.IsTrue(PUInt64(@LJustAboveOne)^ = PUInt64(@LRoundTripped)^,
     'the Double above 1.0 must survive the round trip bit-for-bit');
-{$IFEND}
 end;
 
 initialization
