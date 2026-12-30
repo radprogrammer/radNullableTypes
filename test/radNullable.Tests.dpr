@@ -43,6 +43,20 @@ uses
 
 { keep comment here to protect the following conditional from being removed by the IDE when adding a unit }
 {$IFNDEF TESTINSIGHT}
+const
+  { Issue #43. DUnitX defines EXIT_OK = 0, EXIT_ERRORS = 1 and EXIT_OPTIONS_ERROR = 100,
+    and nothing else -- so a failure in the try block below used to print its message and
+    fall through to exit 0, which is byte-identical to a clean pass. Zero tests would have
+    run. 101 sits beside DUnitX's own 100 to say "the runner itself did not get as far as
+    running tests", kept distinct from 1 so "the runner broke" is never mistaken for
+    "tests failed".
+
+    NOT load-bearing for this repo's pipeline: the delphici TEST action takes its verdict
+    from the parsed results rather than the exit code and already catches this (#36). This
+    is for anyone invoking the executable directly -- by hand, or from a script that reads
+    the process status. }
+  EXIT_RUNNER_ERROR = 101;
+
 var
   runner: ITestRunner;
   results: IRunResults;
@@ -89,7 +103,16 @@ begin
     {$ENDIF}
   except
     on E: Exception do
+    begin
       System.Writeln(E.ClassName, ': ', E.Message);
+      { Only when nothing has already claimed the code. TDUnitX.CheckCommandLine sets
+        EXIT_OPTIONS_ERROR (100) and THEN raises, so an unconditional assignment here
+        would relabel every bad command line as a runner error and lose the distinction
+        DUnitX already makes. Measured: without this guard, an unknown option returned
+        101 instead of 100. }
+      if System.ExitCode = EXIT_OK then
+        System.ExitCode := EXIT_RUNNER_ERROR;
+    end;
   end;
 {$ENDIF}
 end.

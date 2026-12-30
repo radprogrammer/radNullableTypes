@@ -2426,6 +2426,7 @@ Acceptance criteria:
 ---
 Title: The DUnitX runner's exit code is still 0 when the runner itself fails, for anyone invoking the executable directly
 Issue: #43
+Status: closed
 Labels: bug, test
 Body:
 Split out of #36 so the remainder stays findable. #36 is resolved for this repository: the

@@ -3,6 +3,12 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.67.0
+- Fix: the test runner no longer exits 0 when the runner itself fails before any test runs. `TDUnitXXMLNUnitFileLogger` raises if its output path cannot be created, and the `try/except` printed the message and fell through -- `System.ExitCode` is only ever set inside the `try` -- so the process exited 0 having run zero tests, which is byte-identical to a clean pass for anything reading the process status. A runner-level failure now exits 101: beside DUnitX's own 100 for a bad command line, and distinct from 1 for "tests failed". The handler claims the code only when nothing else has, because `TDUnitX.CheckCommandLine` sets 100 and *then* raises -- an unconditional assignment relabelled every bad command line as a runner error, which was measured rather than predicted.
+- This is explicitly not what protects the pipeline, and the code comment says so: an exit code cannot catch a runner that reports counts it never gathered, so the delphici TEST action takes its verdict from the parsed results instead (#36). This fix is for direct invocation -- by hand, or from a script reading the process status.
+- The same defect came from the shared ConsoleProject template and is fixed there too, so projects generated from it are born correct.
+[#43](https://github.com/radprogrammer/radNullableTypes/issues/43)
+
 ## v0.7.65.0
 - Docs: six corrections from the 0290225 review. The documented headless-build command was the substantial one -- `/p:DCC_Define="$(DCC_Define);CI"` is not merely shell-fragile, it is wrong in cmd.exe too. A command-line `/p:` sets a *global* MSBuild property that overrides the project's `<DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>` outright, so the self-reference never expands and reaches the compiler as `-D$;CI`: a junk `$` symbol, with `DEBUG` silently lost. README and CONTRIBUTING now give a form verified in both cmd.exe and PowerShell, and explain why the value must stay quoted when MSBuild sees it and why the configuration's own define has to be restated.
 - CONTRIBUTING no longer claims GitHub cannot disable pull requests -- it can, and the REST API exposes `has_pull_requests`. The no-PR policy is unchanged; it simply no longer leans on a false technical justification.
