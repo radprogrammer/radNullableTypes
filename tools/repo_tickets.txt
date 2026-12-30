@@ -1917,6 +1917,7 @@ Acceptance criteria:
 ---
 Title: The DUnitX runner exits 0 when the runner itself fails before any test runs
 Issue: #36
+Status: closed
 Labels: bug, test
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced.
@@ -1938,31 +1939,52 @@ passing an existing directory as the XML output file:
     exit = 0
 
 Zero tests ran and the process reported success. Any script that trusts the process status
--- which is exactly what `delphici-test.json`'s Test action and the release gate do -- sees
-a green run with no tests executed. That is strictly worse than a failing build, because it
-is indistinguishable from a passing one.
+sees a green run with no tests executed, which is strictly worse than a failing build
+because it is indistinguishable from a passing one.
+
+CORRECTION -- the pipeline was never exposed to this, and the claim below that it was is
+withdrawn. An earlier revision of this ticket said the exit code mattered because
+"`delphici-test.json`'s Test action and the release gate" trust the process status. That
+was asserted from testing the EXE and never checked against the pipeline, and it is false.
+The Test action routes through the `delphi-test` bundled tool, whose documented contract is
+the opposite: "The outcome is taken from the PARSED results, not from the process exit
+code. A test executable that rejects its command line, or crashes before its logger
+flushes, can exit 0 having run nothing -- which is byte-identical to a clean pass if only
+the exit code is checked." It reserves exit 4 for no usable results and exit 6 for no tests
+executed. The repo already moved RUN -> TEST in c90fd97, two commits before the reviewed
+0290225, so the protection was in place the whole time.
+
+Verified rather than read: driving the real zero-test case through the Test action returns
+`Success=False, ExitCode=4` and publishes a badge reading "error" rather than leaving the
+green one in place. The release gate calls `Invoke-DelphiCi` so it inherits that verdict,
+and Test precedes Coverage in the pipeline, so a run that executed nothing cannot reach
+the coverage step. No `resultsFile` key is needed: the tool resolves
+`dunitx-results.xml` beside the executable and the pipeline does write it there, confirmed
+by deleting the file and watching the pipeline recreate it.
+
+Two measurement traps worth recording, because both produced a false "all is well" on the
+way to that result. An ABSOLUTE path to an existing directory does NOT reproduce the
+defect -- the suite runs all tests and only the final XML write fails, so the probe reports
+a normal pass; the original repro needs a RELATIVE path, which fails at logger construction
+before any test runs. And running a control immediately before the probe leaves a freshly
+written results file that makes a stale read look like a healthy one.
 
 Confirmed working for comparison: a genuine test failure does exit non-zero (`exit = 1`
 with the four real 10.4 Win32 failures), so only the runner-level path is broken.
 
-Fix: set a non-zero `System.ExitCode` in the exception handler. Use a code distinct from
-`EXIT_ERRORS` (1) so "the runner broke" is distinguishable from "tests failed" --
-DUnitX already reserves `EXIT_OPTIONS_ERROR` = 100 for the command-line case, so follow
-that convention.
-
-Implementation notes:
-- This file came from the ConsoleProject template, so the same defect is likely present in
-  every repo using that template. Worth fixing at the template too -- raise it separately
-  rather than quietly fixing only this copy.
-- Consider asserting in the gate that the test count is non-zero, so "ran nothing
-  successfully" cannot pass even if an exit code is missed somewhere else.
+RESOLUTION: the TEST action is the fix, and it is already configured. Nothing in this
+repository trusts the test executable's exit code, so no change was required here. The
+`.dpr`'s exit code is still technically wrong for anyone invoking the executable directly,
+outside the pipeline -- that remainder is #43, split out rather than left implied, since it
+belongs to the shared ConsoleProject template rather than to this repo.
 
 Acceptance criteria:
-- [ ] A runner-level exception produces a non-zero exit code
-- [ ] The code is distinguishable from an ordinary test failure
-- [ ] Verified by reproducing the directory-as-XML-path case and checking the exit status
-- [ ] A genuine test failure still exits non-zero, and a clean run still exits 0
-- [ ] The pipeline/gate treats "zero tests executed" as a failure
+- [x] The pipeline/gate treats a run that executed nothing as a failure -- verified, exit 4
+- [x] Verified by reproducing the directory-as-XML-path case THROUGH the Test action, not
+      only against the executable
+- [x] A genuine test failure still fails the pipeline, and a clean run still passes
+- [x] The exit-code remainder, and the ConsoleProject template it comes from, is raised
+      separately rather than quietly dropped
 - [ ] The upstream ConsoleProject template defect is raised separately
 ---
 Title: Release gate: the pipeline can rewrite tested source, the freshness check ignores the test badge, and -WhatIf is not a dry run
@@ -2401,3 +2423,66 @@ Acceptance criteria:
 - [ ] If the current set is kept: the understated badge is explained somewhere a reader of
       the coverage artifacts will see it, not only in a test-unit comment
 - [ ] Either way, the #31 and #41 guarantees still hold on all eight combinations
+---
+Title: The DUnitX runner's exit code is still 0 when the runner itself fails, for anyone invoking the executable directly
+Issue: #43
+Labels: bug, test
+Body:
+Split out of #36 so the remainder stays findable. #36 is resolved for this repository: the
+TEST action takes its verdict from parsed results rather than the process exit code, so a
+run that executed nothing fails the pipeline with exit 4 and publishes an "error" badge.
+That closes the risk the review actually cared about. What it does not change is the
+executable's own behaviour.
+
+`test/radNullable.Tests.dpr` wraps the whole run in a try/except that prints and falls
+through:
+
+    except
+      on E: Exception do
+        System.Writeln(E.ClassName, ': ', E.Message);
+    end;
+
+`System.ExitCode` is only ever set inside the `try`, by `if not results.AllPassed`, so a
+failure before or during runner setup leaves the process exiting 0. Reproduced with a
+relative directory as the XML output path:
+
+    radNullable.Tests.exe -b -cm:Quiet -xml:adir
+    EInOutError: Unable to create directory
+    exit = 0
+
+Zero tests ran and the process reported success. Note the repro needs a RELATIVE path: an
+absolute path to an existing directory lets the whole suite run and only fails the final
+XML write, which looks like a normal pass.
+
+Who is still exposed, now that the pipeline is not:
+
+- Anyone running the executable from a terminal or their own CI, which is the normal way to
+  check a single toolchain by hand. The cross-version matrix runs during #23, #31, #41 and
+  #42 all read the printed counts rather than the exit status, which is the habit this
+  defect quietly trains.
+- Any future script that shells out to the exe without going through delphi-test.
+- The same defect is in the shared ConsoleProject template, so every repo generated from it
+  has it. That is the main reason to fix it rather than shrug: the cost is two lines here
+  and the benefit is template-wide.
+
+Fix: set a non-zero `System.ExitCode` in the exception handler, distinct from `EXIT_ERRORS`
+(1) so "the runner broke" is distinguishable from "tests failed". DUnitX already reserves
+`EXIT_OPTIONS_ERROR` = 100 for the command-line case -- which the exe DOES return for an
+unknown option, verified -- so following that convention keeps the two consistent.
+
+Deliberately NOT in scope: changing how the pipeline decides success. It already decides
+correctly and does not consult the exit code, so this must not be presented as a pipeline
+fix or it will be assumed to be load-bearing there.
+
+Acceptance criteria:
+- [ ] A runner-level exception produces a non-zero exit code
+- [ ] The code is distinguishable from an ordinary test failure, and from the 100 DUnitX
+      already returns for a bad command line
+- [ ] Verified by reproducing the RELATIVE directory-as-XML-path case and checking the
+      exit status, not just the printed message
+- [ ] A genuine test failure still exits non-zero, and a clean run still exits 0 -- both
+      checked, since this touches the only place that sets the code
+- [ ] The pipeline still passes unchanged, confirming the fix did not become load-bearing
+      where the parsed-results verdict already applies
+- [ ] The ConsoleProject template is updated too, or a pointer to this ticket is left where
+      whoever maintains it will find it
