@@ -1431,6 +1431,7 @@ Acceptance criteria:
 ---
 Title: Variant conversions leak EVariantTypeCastError and EInvalidCast, breaking the I-14 error contract
 Issue: #28
+Status: closed
 Labels: bug
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced on all four

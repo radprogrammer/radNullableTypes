@@ -101,6 +101,12 @@ type
       than emit the bare NAN / INF tokens it used to; an out-of-range float must be
       rejected on decode rather than leaking EOverflow (10.4/11) or silently becoming
       infinity (12/13); and a Double must survive the round trip exactly. }
+    { #28. TValue.FromVariant raises for a Variant it cannot box at all, BEFORE TryAsType
+      is reached, so a variant array made the Try function itself raise; and ToVariant
+      leaked EInvalidCast for a T no Variant type represents. }
+    [Test] procedure VariantConversionsHonourTheErrorContract;
+    [Test] procedure VariantRoundTripsEveryConvertibleAlias;
+
     [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
     [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
     [Test] procedure JsonDoubleEmitsExactText;
@@ -132,6 +138,14 @@ type
   { A kind the scalar mapper deliberately does not handle (tkSet), used to reach
     the "No JSON mapping for %s" fallthrough in both directions. }
   TRttiColors = set of TRttiColor;
+
+  { A nested routine may not take type parameters (E2531), and a DUnitX test method cannot
+    itself be generic -- so the per-type Variant round trip lives here, the same shape
+    Test.radNullable.Aliases uses for its contract walks. }
+  TVariantTrip<T> = class
+  public
+    class procedure Run(const AName: string; const ASample: T); static;
+  end;
 
 { Captures the message of an expected ENullableConversion.
 
@@ -169,6 +183,17 @@ begin
   finally
     LJson.Free;
   end;
+end;
+
+{ TVariantTrip<T> }
+
+class procedure TVariantTrip<T>.Run(const AName: string; const ASample: T);
+var
+  LBack: TNullable<T>;
+begin
+  LBack := TNullableRtti.FromVariant<T>(TNullableRtti.ToVariant<T>(TNullable<T>.Create(ASample)));
+  Assert.IsTrue(LBack.HasValue, AName + ': the round trip must produce a value');
+  Assert.IsTrue(LBack.Equals(ASample), AName + ': the round trip must preserve the value');
 end;
 
 { TNullableRttiTests }
@@ -1411,6 +1436,76 @@ begin
   finally
     LJSON.Free;
   end;
+end;
+
+procedure TNullableRttiTests.VariantConversionsHonourTheErrorContract;
+var
+  N: TNullable<Integer>;
+  LMsg: string;
+begin
+  { A variant ARRAY is the case that broke the Try contract: TValue.FromVariant raises
+    before TryAsType can report False, so the one call meant to make this safe was the
+    leak. A Try function that raises is the worst shape of the defect -- the caller has
+    explicitly asked not to be raised at. }
+  Assert.IsFalse(TNullableRtti.TryFromVariant<Integer>(VarArrayOf([1, 2]), N),
+    'a variant array must return False, not raise');
+  Assert.IsTrue(N.IsNull, 'the out nullable must be null after a rejected array');
+
+  { A variant of a type that cannot box either -- a different EVariantError path from the
+    array, so worth covering separately rather than assuming one stands for both. }
+  N := 7;
+  Assert.IsFalse(TNullableRtti.TryFromVariant<Integer>(VarArrayCreate([0, 1], varVariant), N),
+    'a variant array of variants must also return False');
+  Assert.IsTrue(N.IsNull, 'a rejected conversion must leave the output null, not the prior value');
+
+  // The raising counterpart must name both sides, per I-14.
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromVariant<Integer>(VarArrayOf([1, 2]));
+    end);
+  Assert.IsTrue(LMsg.Contains('Integer'), 'FromVariant must name the target type; got: ' + LMsg);
+
+  { ToVariant for a T no Variant type represents. TGUID is the only declared alias in that
+    position, and the capability is deliberately NOT added (see the decision recorded on
+    ToVariant) -- so the contract being asserted is a clean refusal, not a conversion. }
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.ToVariant<TGUID>(TNullable<TGUID>.Create(StringToGUID('{11111111-1111-1111-1111-111111111111}')));
+    end);
+  Assert.IsTrue(LMsg.Contains('TGUID'), 'ToVariant must name the type it cannot represent; got: ' + LMsg);
+
+  // A null nullable must still map to Variants.Null even for that type -- no raise.
+  Assert.IsTrue(VarIsNull(TNullableRtti.ToVariant<TGUID>(TNullable<TGUID>.Null)),
+    'a null TNullable<TGUID> must still map to Variants.Null');
+end;
+
+procedure TNullableRttiTests.VariantRoundTripsEveryConvertibleAlias;
+begin
+  { Pins the OTHER side of the decision above: TGUID is the only declared alias that cannot
+    make the trip, so every one of the rest must. Without this the refusal could quietly
+    widen to types that used to work. The extended Booleans go via a Boolean Variant, and
+    only compare equal because of the normalisation added for #41. }
+  TVariantTrip<string>.Run('string', 'alpha');
+  TVariantTrip<Boolean>.Run('Boolean', True);
+  TVariantTrip<Integer>.Run('Integer', 7);
+  TVariantTrip<Int64>.Run('Int64', Int64(7));
+  TVariantTrip<Single>.Run('Single', Single(1.5));
+  TVariantTrip<Double>.Run('Double', 1.5);
+  TVariantTrip<Currency>.Run('Currency', 1.25);
+  TVariantTrip<TDate>.Run('TDate', EncodeDate(2026, 1, 2));
+  TVariantTrip<TTime>.Run('TTime', EncodeTime(1, 2, 3, 0));
+  TVariantTrip<TDateTime>.Run('TDateTime', EncodeDateTime(2026, 1, 2, 3, 4, 5, 0));
+  TVariantTrip<ByteBool>.Run('ByteBool', ByteBool(True));
+  TVariantTrip<WordBool>.Run('WordBool', WordBool(True));
+  TVariantTrip<LongBool>.Run('LongBool', LongBool(True));
+
+  // And null still round-trips as null for each shape of T.
+  Assert.IsTrue(TNullableRtti.FromVariant<Integer>(TNullableRtti.ToVariant<Integer>(TNullable<Integer>.Null)).IsNull,
+    'a null value type must round-trip as null');
+  Assert.IsTrue(TNullableRtti.FromVariant<string>(TNullableRtti.ToVariant<string>(TNullable<string>.Null)).IsNull,
+    'a null managed type must round-trip as null');
 end;
 
 procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;

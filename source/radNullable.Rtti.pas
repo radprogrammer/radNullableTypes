@@ -596,10 +596,30 @@ end;
 
 class function TNullableRtti.ToVariant<T>(const ANullable: TNullable<T>): Variant;
 begin
-  if ANullable.HasValue then
-    Result := TValue.From<T>(ANullable.Value).AsVariant
-  else
-    Result := System.Variants.Null;
+  if not ANullable.HasValue then
+    Exit(System.Variants.Null);
+
+  { No Variant type represents some T. Among the declared aliases that is TGUID alone --
+    the other thirteen round-trip correctly, including the extended Booleans, which go via
+    a Boolean Variant. The RTL raises for those, and I-14 says this unit must not leak it.
+
+    DECISION (#28): the CAPABILITY is deliberately not added. The RTL has no GUID<->Variant
+    conversion in either direction, so supporting it would mean encoding to a string here
+    AND parsing one back in FromVariant -- a new feature on both sides rather than an
+    error-contract fix, and one that would make this layer disagree with itself unless both
+    halves landed together. TNullableGuid continues to work through JSON and TValue.
+
+    Two classes, not a catch-all: TValue refuses the cast with EInvalidCast, and the
+    Variant layer refuses it with the EVariantError family (EVariantTypeCastError descends
+    from it). Anything else is an unrelated defect and must keep propagating. }
+  try
+    Result := TValue.From<T>(ANullable.Value).AsVariant;
+  except
+    on E: EInvalidCast do
+      raise ENullableConversion.CreateFmt('Cannot convert TNullable<%s> to a Variant; no Variant type represents it', [TypeNameOf(System.TypeInfo(T))]);
+    on E: EVariantError do
+      raise ENullableConversion.CreateFmt('Cannot convert TNullable<%s> to a Variant; no Variant type represents it', [TypeNameOf(System.TypeInfo(T))]);
+  end;
 end;
 
 
@@ -620,7 +640,23 @@ begin
     Exit(True);
   end;
 
-  Result := TValue.FromVariant(AValue).TryAsType<T>(LValue);
+  { TValue.FromVariant raises for a Variant it cannot box AT ALL -- a variant array is the
+    plain case -- and it raises BEFORE TryAsType is reached, so the one call meant to make
+    this safe was itself the leak (#28). A Try function that raises is the worst shape of
+    this defect: the caller has explicitly asked not to be raised at.
+
+    Only the EVariantError family is caught, which is exactly "this Variant cannot be
+    converted" (EVariantTypeCastError descends from it). No catch-all: a bug elsewhere must
+    still surface rather than being reported as an unconvertible Variant. Note an
+    unconvertible SCALAR already behaved correctly -- TryAsType returns False for it -- so
+    only the cannot-box-at-all path needed this. }
+  try
+    Result := TValue.FromVariant(AValue).TryAsType<T>(LValue);
+  except
+    on E: EVariantError do
+      Result := False;
+  end;
+
   if Result then
     ANullable := TNullable<T>.Create(LValue)
   else
