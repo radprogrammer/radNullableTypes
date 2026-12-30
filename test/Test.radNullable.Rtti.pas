@@ -118,6 +118,13 @@ type
     [Test] procedure OrdinalRangeEndsAndOverflowsAreChecked;
     [Test] procedure RejectedNarrowingPreservesDestination;
 
+    { #44. The ENCODE side of the same family. ValueToJSON read a tkInteger through
+      AsInt64, which special-cases Cardinal by exact type identity and sign-extends every
+      other Cardinal-width tkInteger type -- so a declared 0..3000000000 holding its
+      maximum was written out as -1294967296, and #26 had just taught the decoder to
+      accept exactly those values. }
+    [Test] procedure IntegerSubrangesEncodeTheirDeclaredValue;
+
     [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
     [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
     [Test] procedure JsonDoubleEmitsExactText;
@@ -1887,6 +1894,88 @@ begin
   Assert.IsTrue(TNullableRtti.Presence(TypeInfo(TTriStateInteger), @LTri) = tspValue,
     'a rejected narrowing decode must leave the tri-state in the Value state');
   Assert.AreEqual(1234, LTri.Value, 'and must not overwrite its contents');
+end;
+
+procedure TNullableRttiTests.IntegerSubrangesEncodeTheirDeclaredValue;
+
+  { Encode, assert the TOKEN, then decode the very node that was emitted. Asserting the
+    token matters as much as the round trip: the value a consumer outside Delphi reads is
+    the token, and after #26 the round trip would RAISE on a corrupt one rather than return
+    a wrong value -- so a round-trip-only check would report "it raises" and never say that
+    what went on the wire was -1294967296. }
+  procedure EncodesAndRoundTrips(ATypeInfo: PTypeInfo; AOrdinal: Int64; const AToken: string);
+  var
+    LJson: TJSONValue;
+  begin
+    LJson := TNullableRtti.ValueToJSON(ATypeInfo, TValue.FromOrdinal(ATypeInfo, AOrdinal));
+    try
+      Assert.AreEqual(AToken, LJson.ToJSON,
+        GetTypeName(ATypeInfo) + ': ' + AToken + ' must encode as itself');
+      Assert.IsTrue(TNullableRtti.JSONToValue(ATypeInfo, LJson).AsOrdinal = AOrdinal,
+        GetTypeName(ATypeInfo) + ': ' + AToken + ' must survive this unit''s own round trip');
+    finally
+      LJson.Free;
+    end;
+  end;
+
+  procedure RefusesSourceKind(const AWhat: string; const AValue: TValue);
+  var
+    LMsg: string;
+  begin
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.ValueToJSON(TypeInfo(Integer), AValue).Free;
+      end);
+    Assert.IsTrue(LMsg.Contains('Integer'),
+      AWhat + ': an integer target must still name itself when refusing; got: ' + LMsg);
+  end;
+
+begin
+  { The reported case, both ends. Only the maximum was corrupt -- 0 encoded correctly all
+    along -- so covering the maximum alone would not show that the low end still works. }
+  EncodesAndRoundTrips(TypeInfo(TRttiBigCardinal), 3000000000, '3000000000');
+  EncodesAndRoundTrips(TypeInfo(TRttiBigCardinal), 0, '0');
+
+  { Plain Cardinal was never affected, because AsInt64 names it explicitly. Pinned so the
+    new accessor cannot regress the one case that was already right. }
+  EncodesAndRoundTrips(TypeInfo(Cardinal), 4294967295, '4294967295');
+  EncodesAndRoundTrips(TypeInfo(Cardinal), 0, '0');
+
+  { A signed subrange reaches the signed OrdTypes, where a careless unsigned read would
+    turn -5 into 4294967291. Both ends again. }
+  EncodesAndRoundTrips(TypeInfo(TRttiSignedSmall), -5, '-5');
+  EncodesAndRoundTrips(TypeInfo(TRttiSignedSmall), 5, '5');
+
+  { The remaining storage widths, so a change to the accessor cannot break one of the five
+    that were correct while fixing the sixth. }
+  EncodesAndRoundTrips(TypeInfo(ShortInt), -128, '-128');
+  EncodesAndRoundTrips(TypeInfo(Byte), 255, '255');
+  EncodesAndRoundTrips(TypeInfo(SmallInt), -32768, '-32768');
+  EncodesAndRoundTrips(TypeInfo(Word), 65535, '65535');
+  EncodesAndRoundTrips(TypeInfo(Integer), -2147483648, '-2147483648');
+  EncodesAndRoundTrips(TypeInfo(Integer), 2147483647, '2147483647');
+  EncodesAndRoundTrips(TypeInfo(TRttiMonth), 1, '1');
+  EncodesAndRoundTrips(TypeInfo(TRttiMonth), 12, '12');
+
+  { The tkInt64 branch needed no change, which was MEASURED rather than reasoned -- an
+    Int64 subrange matches neither of AsInt64's identity tests and comes back exact through
+    the conversion path. Pinned here because "we checked and it was fine" is worth exactly
+    as much as the test that keeps it fine. }
+  EncodesAndRoundTrips(TypeInfo(TRttiBigInt64), 10000000000, '10000000000');
+  EncodesAndRoundTrips(TypeInfo(TRttiBigInt64), 0, '0');
+
+  { I-14, and the guard that makes the fix safe rather than merely correct. AsOrdinal
+    accepts tkChar, tkWChar and tkEnumeration where AsInt64 refuses them, so reading the
+    value through it UNCONDITIONALLY would have started encoding a Char, an enum or a
+    Boolean paired with an integer PTypeInfo as a plain number instead of raising. These
+    four are the assertions that would have caught that; the string case alone -- which is
+    all CompileTimeLayerWrapsTypeMismatches covers -- would not have, since AsOrdinal
+    refuses a string too. }
+  RefusesSourceKind('Char', TValue.From<Char>('A'));
+  RefusesSourceKind('AnsiChar', TValue.From<AnsiChar>('A'));
+  RefusesSourceKind('enum', TValue.From<TRttiColor>(rcGreen));
+  RefusesSourceKind('Boolean', TValue.From<Boolean>(True));
 end;
 
 procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;

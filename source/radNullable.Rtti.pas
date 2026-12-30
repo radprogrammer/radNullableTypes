@@ -1083,12 +1083,37 @@ begin
   try
     case ATypeInfo^.Kind of
       tkInteger:
-        Result := TJSONNumber.Create(AValue.AsInt64);
+        { AsOrdinal, not AsInt64. AsInt64 special-cases Int64, UInt64 and Cardinal by exact
+        type identity and falls through to AsInteger -- the signed long field -- for every
+        OTHER tkInteger type, so a declared 0..3000000000 holding its maximum came out as
+        -1294967296 (#44). AsOrdinal reads the value through the SOURCE's own OrdType and is
+        exact for all six. Plain Cardinal was always right, which is what made this specific
+        to a declared SUBRANGE whose maximum sits above High(Integer) -- and #26 had just
+        taught the decoder to accept exactly those, so the two halves disagreed.
+
+        THE KIND TEST IS LOAD-BEARING, NOT DEFENSIVE. AsOrdinal also accepts tkChar, tkWChar
+        and tkEnumeration, which AsInt64 refuses, so calling it unconditionally would start
+        encoding a Char, an enum or a Boolean paired with an integer PTypeInfo as a number
+        instead of raising -- measured: every one of those raises today, and I-14 says they
+        must keep doing so. Anything else is routed to AsInt64 so the EInvalidCast it raises
+        reaches the single handler below, and so an EMPTY TValue keeps encoding as 0 exactly
+        as it did before (see #32 for the standing question about empty-value semantics;
+        this branch deliberately does not answer it). }
+        if (AValue.TypeInfo <> nil) and (AValue.TypeInfo^.Kind in [tkInteger, tkInt64]) then
+          Result := TJSONNumber.Create(AValue.AsOrdinal)
+        else
+          Result := TJSONNumber.Create(AValue.AsInt64);
 
       tkInt64:
         { UInt64 goes through its decimal text. TJSONNumber has no UInt64
         constructor, so the value would otherwise bind to the Double overload
-        and lose precision above 2^53. }
+        and lose precision above 2^53.
+
+        Unchanged by #44, and that was MEASURED rather than reasoned: an Int64 subrange
+        reaches AsInt64 by neither of the identity tests above, falls through to the
+        tkInt64-to-tkInt64 conversion and comes back exact. Both a 0..10000000000 and a
+        -10000000000..-5000000000 encode correctly on all four versions, as do Int64 and
+        UInt64 at both ends. }
         if IsUnsigned64(ATypeInfo) then
           Result := TJSONNumber.Create(UIntToStr(AValue.AsUInt64))
         else

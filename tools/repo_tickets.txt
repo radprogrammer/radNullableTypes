@@ -2496,6 +2496,7 @@ Acceptance criteria:
 ---
 Title: ValueToJSON emits a negative token for a Cardinal-width integer subrange
 Issue: #44
+Status: closed
 Labels: bug, priority-medium
 Body:
 Found while completing #26 and independently reproduced on 10.4 Sydney, 11 Alexandria,
