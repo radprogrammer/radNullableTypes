@@ -125,6 +125,12 @@ type
       accept exactly those values. }
     [Test] procedure IntegerSubrangesEncodeTheirDeclaredValue;
 
+    { #27. On 10.4, 11 and 12 TJSONNumber DESCENDS FROM TJSONString, so StringText's
+      "is TJSONString" gate was True for a number and every quoted-value branch accepted
+      one. Not merely a wrong exception message: an unquoted 13 decoded into a TTime as
+      13:00:00 on those three versions. }
+    [Test] procedure UnquotedNumberIsRefusedByQuotedTargets;
+
     [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
     [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
     [Test] procedure JsonDoubleEmitsExactText;
@@ -1976,6 +1982,76 @@ begin
   RefusesSourceKind('AnsiChar', TValue.From<AnsiChar>('A'));
   RefusesSourceKind('enum', TValue.From<TRttiColor>(rcGreen));
   RefusesSourceKind('Boolean', TValue.From<Boolean>(True));
+end;
+
+procedure TNullableRttiTests.UnquotedNumberIsRefusedByQuotedTargets;
+var
+  LNum: TJSONNumber;
+  LStr: TJSONString;
+  LTime: TNullable<TTime>;
+
+  { Names the kind as TJSONNumber specifically. JSONToValueRejectsWrongKindForQuotedTargets
+    asserts only that the message contains "TJSON", which a TJSONString also satisfies --
+    so it could not tell "refused because it is a number" from "refused as something else".
+    That distinction is the whole point here. }
+  procedure RefusesNumber(ATypeInfo: PTypeInfo);
+  var
+    LMsg: string;
+  begin
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(ATypeInfo, LNum);
+      end);
+    Assert.IsTrue(LMsg.Contains('TJSONNumber'),
+      GetTypeName(ATypeInfo) + ': the refusal must name TJSONNumber; got: ' + LMsg);
+    Assert.IsTrue(LMsg.Contains(GetTypeName(ATypeInfo)),
+      GetTypeName(ATypeInfo) + ': the refusal must name the target; got: ' + LMsg);
+  end;
+
+begin
+  { 13 is chosen deliberately: it is the value the ticket measured decoding into a TTime as
+    13:00:00. A smaller number would have been refused by the ISO parsers anyway and would
+    have hidden the defect behind a plausible-looking exception. }
+  LNum := TJSONNumber.Create(13);
+  try
+    RefusesNumber(TypeInfo(TDateTime));
+    RefusesNumber(TypeInfo(TDate));
+    RefusesNumber(TypeInfo(TTime));
+    RefusesNumber(TypeInfo(TRttiColor));
+    RefusesNumber(TypeInfo(TGUID));
+
+    { The same case at VALUE level, through the compile-time layer. The assertions above
+      prove an exception is raised; this one proves no value arrives -- which is what the
+      defect actually produced on three of the four versions, silently and with HasValue
+      set. A destination that already holds a value must keep it. }
+    LTime := EncodeTime(9, 30, 0, 0);
+    try
+      LTime := TNullableRtti.FromJSON<TTime>(LNum);
+      Assert.Fail('an unquoted 13 must not decode into a TTime as 13:00:00');
+    except
+      on E: ENullableConversion do
+        ; // expected
+    end;
+    Assert.IsTrue(LTime.HasValue, 'a refused decode must not clear the nullable');
+    Assert.AreEqual(Extended(EncodeTime(9, 30, 0, 0)), Extended(LTime.Value), 1E-5,
+      'a refused decode must not overwrite the nullable');
+  finally
+    LNum.Free;
+  end;
+
+  { The other half of the asymmetry, in one place: a QUOTED number is still accepted by a
+    NUMERIC target, because NumericText tests TJSONNumber first and the #7 tolerance was
+    never affected by the hierarchy. JsonDecodeToleratesQuotedNumerics covers that
+    tolerance in full; this is the one assertion that keeps the two rules side by side, so
+    tightening StringText cannot be mistaken for a licence to tighten NumericText. }
+  LStr := TJSONString.Create('42');
+  try
+    Assert.AreEqual(42, TNullableRtti.FromJSON<Integer>(LStr).Value,
+      'a quoted number must still decode into a numeric target');
+  finally
+    LStr.Free;  // FromJSON does not take ownership (I-10)
+  end;
 end;
 
 procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;

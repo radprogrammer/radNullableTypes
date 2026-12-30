@@ -1379,6 +1379,7 @@ Acceptance criteria:
 ---
 Title: JSONToValue accepts a JSON number where a quoted value is required on Delphi 10.4-12 (TJSONNumber descends from TJSONString)
 Issue: #27
+Status: closed
 Labels: bug, priority-high
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced and

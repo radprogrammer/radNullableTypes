@@ -1218,8 +1218,25 @@ begin
     leak an EInvalidCast when the wire sent a number instead, which breaks the I-14
     error contract. Deliberately NOT tolerant: unlike NumericText, which accepts a
     quoted number because AWS really sends large longs that way, there is no
-    demonstrated protocol that sends these kinds unquoted. }
-  if AJSON is TJSONString then
+    demonstrated protocol that sends these kinds unquoted.
+
+    TJSONNumber IS EXCLUDED EXPLICITLY, AND THAT IS THE WHOLE OF #27. On 10.4 Sydney, 11
+    Alexandria and 12 Athens, TJSONNumber DESCENDS FROM TJSONString, so "is TJSONString"
+    was True for a number and every branch above silently accepted one -- the opposite of
+    what the paragraph above says this helper does. That was accepted bad WIRE DATA, not a
+    misleading message: an unquoted 13 decoded into a TTime as 13:00:00 on those three
+    versions, and was refused only on 13 Florence, where the two classes are unrelated.
+
+    Testing the NODE against each class in turn is the only form that compiles on all
+    four -- on 13 the classes are so unrelated that comparing the two class types does not
+    compile at all -- and the number test cannot be folded into the string test for the
+    same reason. Measured across all four versions and both platforms, this is the ONLY
+    cross-kind inheritance in System.JSON: TJSONTrue and TJSONFalse descend from TJSONBool
+    everywhere (which is correct, and what BooleanOf wants), and nothing descends from
+    TJSONNull, TJSONObject or TJSONArray. So no other kind test in this unit needs the
+    same treatment -- NumericText already tests TJSONNumber FIRST, which is why the #7
+    quoted-number tolerance was never affected. }
+  if (AJSON is TJSONString) and not (AJSON is TJSONNumber) then
     Result := TJSONString(AJSON).Value
   else
     raise ENullableConversion.CreateFmt('Cannot decode a %s as %s; a JSON string was expected',
