@@ -85,10 +85,18 @@ body:
     attributes:
       label: Permission to list this
       description: |
-        Entries may be transcribed into a usage section in the README. Please confirm
-        both before submitting.
+        Entries may be transcribed into a usage section in the README, but only if you
+        tick the first box below. Leave both unticked and the report still counts - the
+        signal about which parts you depend on is the valuable half, and it is useful
+        whether or not your name goes anywhere.
+
+        Tick the second box only if you are ticking the first.
+
+        Note that GitHub issues are public: whatever you type here is visible to anyone,
+        README listing or not. If your usage is commercial or in-house and you would
+        rather not say so publicly, describe it in general terms, or say nothing about
+        the project itself and just tell the maintainer which Delphi version and which
+        parts of the library you use.
       options:
         - label: I am happy for this to be listed publicly in the README.
-          required: true
         - label: I have the authority to name this project or organisation publicly.
-          required: true

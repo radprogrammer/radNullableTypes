@@ -138,6 +138,16 @@ sort key, which requires a total, reflexive equality and a total order. SQL's
 three-valued logic (where `null = null` and `null < x` are both Unknown) cannot
 provide that.
 
+WHICH .NET behaviour, precisely -- .NET has two and they disagree, so naming the one
+being mirrored matters. The ordering follows `Nullable.Compare`, which treats null as
+less than any value. It deliberately does NOT follow C#'s LIFTED RELATIONAL OPERATORS,
+where `<`, `<=`, `>` and `>=` all return false when either operand is null. A C#
+developer reading `B < A` with a null `B` would predict false; here it is true. The
+lifted-operator behaviour is not an option for this type: a partial order cannot sort,
+and `<` returning false in both directions would break every sorted collection. Equality
+is the half where the two .NET behaviours agree (`null == null` is true in both), which
+is why only the ordering needs this note.
+
 What breaks if violated:
 Nullables become unusable as keys/sort keys (a partial order breaks sorted
 collections); code that assumes .NET semantics gets surprising results; and if the

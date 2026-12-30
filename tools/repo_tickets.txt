@@ -2086,6 +2086,7 @@ Acceptance criteria:
 ---
 Title: Documentation corrections found in the 0290225 review
 Issue: #39
+Status: closed
 Labels: docs
 Body:
 Found by an external review of 0290225 (0.7.58.0). Each item below was checked against the

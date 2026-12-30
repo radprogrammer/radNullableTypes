@@ -96,6 +96,16 @@ is **True**, and ordering is a **total** order in which null sorts **below** eve
 value (`Null < AnyValue` is True, not Unknown). This makes a nullable usable as a
 dictionary key or a sort key.
 
+If you are coming from C#, note **which** .NET behaviour this is. .NET has two, and they
+disagree: the ordering here mirrors
+[`Nullable.Compare`](https://learn.microsoft.com/en-us/dotnet/api/system.nullable.compare),
+which treats null as less than any value. C#'s
+[lifted relational operators](https://learn.microsoft.com/en-us/dotnet/csharp/language-reference/operators/comparison-operators#lifted-operators)
+do something different -- `<`, `<=`, `>` and `>=` all return **false** when either operand
+is null. So `B < A` with a null `B` is `true` here and `false` in C#. This library follows
+`Nullable.Compare` deliberately, because a type that cannot order its own null values is
+useless as a sort key.
+
 ```pascal
 var
   A, B: TNullable<Integer>;
@@ -320,12 +330,33 @@ rather than a widened nullable -- are documented in
 
 ## Tests
 
-A DUnitX suite with 90+ tests lives under `test/` (`radNullable.Tests.dproj`). 
-For scripted builds, pass the `CI` define so the TestInsight runner is not activated:
+The DUnitX suite lives under `test/` (`radNullable.Tests.dproj`) and needs the
+[DUnitX fork](https://github.com/radprogrammer/Fork_DUnitX) on your library path. The
+current pass count is on the [test badge](assets/test/test-summary.md) at the top of this
+page. There is also a runnable console demo under
+[`projects/NullableDemo`](projects/NullableDemo/NullableDemo.dpr).
+
+Pass the `CI` define when building headless, so the TestInsight runner is not activated.
+With the RAD Studio environment set up (`rsvars.bat`), from **cmd.exe**:
 
 ```
-/p:DCC_Define="$(DCC_Define);CI"
+msbuild test\radNullable.Tests.dproj /t:Build /p:Platform=Win64 /p:Config=Debug /p:DCC_Define="DEBUG;CI"
 ```
+
+From **PowerShell**, single-quote the whole switch so the inner quotes survive:
+
+```
+msbuild test\radNullable.Tests.dproj /t:Build /p:Platform=Win64 /p:Config=Debug '/p:DCC_Define="DEBUG;CI"'
+```
+
+Two things about that argument are easy to get wrong, and both were measured rather than
+assumed. The value must stay quoted when MSBuild sees it, or MSBuild splits on the `;`
+and rejects `CI` as a switch (`MSB1006`) -- which is why PowerShell needs the outer single
+quotes. And the configuration's own define has to be restated: a command-line `/p:` sets a
+*global* property that overrides the project's `<DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>`
+outright, so `$(DCC_Define)` does not expand to the config's defines. Writing
+`/p:DCC_Define="$(DCC_Define);CI"` reaches the compiler as `-D$;CI` -- a junk `$` symbol,
+with `DEBUG` lost. Use `RELEASE;CI` for a Release build.
 
 ---
 

@@ -11,10 +11,9 @@ the invariants in [`docs/dev-note--design-invariants.md`](docs/dev-note--design-
 are the contract the code is held to, and changes are made against that document
 rather than merged in from outside.
 
-This is a stated policy, not a technical restriction. GitHub provides no way to turn
-pull requests off, or to disable forking, on a public repository, so the only way to
-set the expectation is to write it down. A pull request opened here will be closed
-unmerged regardless of its quality -- please don't spend your time on one.
+This is a stated policy rather than a technical restriction, and it needs no
+justification beyond being the maintainer's choice. A pull request opened here will be
+closed unmerged regardless of its quality -- please don't spend your time on one.
 
 ## Issues are the right channel
 
@@ -67,11 +66,25 @@ is also the rule the maintainer follows.
 
 The DUnitX suite lives under `test/`. It needs
 [DUnitX](https://github.com/radprogrammer/Fork_DUnitX) on your library path. Pass the
-`CI` define when building headless so the TestInsight runner is not activated:
+`CI` define when building headless so the TestInsight runner is not activated.
+
+With the RAD Studio environment set up (`rsvars.bat`), from **cmd.exe**:
 
 ```
-/p:DCC_Define="$(DCC_Define);CI"
+msbuild test\radNullable.Tests.dproj /t:Build /p:Platform=Win64 /p:Config=Debug /p:DCC_Define="DEBUG;CI"
 ```
+
+From **PowerShell**, single-quote the whole switch so the inner quotes survive MSBuild's
+argument parsing:
+
+```
+msbuild test\radNullable.Tests.dproj /t:Build /p:Platform=Win64 /p:Config=Debug '/p:DCC_Define="DEBUG;CI"'
+```
+
+Restate the configuration's own define (`DEBUG`, or `RELEASE` for a Release build). A
+command-line `/p:` sets a global property that overrides the project's
+`<DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>` entirely, so the `$(DCC_Define)`
+self-reference does not expand -- it reaches the compiler literally, as `-D$;CI`.
 
 ## Licence
 
