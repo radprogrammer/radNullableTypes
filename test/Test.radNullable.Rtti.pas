@@ -108,6 +108,16 @@ type
     [Test] procedure VariantConversionsHonourTheErrorContract;
     [Test] procedure VariantRoundTripsEveryConvertibleAlias;
 
+    { #26. TValue.TryCast / TryAsType report a NARROWING ordinal cast as a success while
+      storing the low bytes, so every conversion path could leave a nullable claiming
+      HasValue for a value the caller never supplied -- with no exception to catch. The
+      JSON decode had a guard from #8, but it derived its limits from the storage width,
+      so a declared subrange was checked against the wrong range entirely. }
+    [Test] procedure NarrowingConversionsAreRejected;
+    [Test] procedure DeclaredSubrangesUseTheirDeclaredBounds;
+    [Test] procedure OrdinalRangeEndsAndOverflowsAreChecked;
+    [Test] procedure RejectedNarrowingPreservesDestination;
+
     [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
     [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
     [Test] procedure JsonDoubleEmitsExactText;
@@ -135,6 +145,17 @@ type
   end;
 
   TRttiColor = (rcRed, rcGreen, rcBlue);
+
+  { Declared subranges, for the #26 bounds work. Each one's STORAGE is wider than its
+    DECLARATION -- 1..12 lives in an unsigned byte, 200..300 in a word -- and that gap is
+    what #8's OrdType-derived limits could not see. TRttiBigCardinal and TRttiBigInt64 are
+    here because their declared maxima sit above High(Integer) and High(Int32)
+    respectively, which is where a signed reading of the type data goes wrong. }
+  TRttiMonth = 1 .. 12;
+  TRttiSignedSmall = -5 .. 5;
+  TRttiMidRange = 200 .. 300;
+  TRttiBigCardinal = 0 .. 3000000000;
+  TRttiBigInt64 = 0 .. 10000000000;
 
   { A kind the scalar mapper deliberately does not handle (tkSet), used to reach
     the "No JSON mapping for %s" fallthrough in both directions. }
@@ -1546,6 +1567,326 @@ begin
     'a null value type must round-trip as null');
   Assert.IsTrue(TNullableRtti.FromVariant<string>(TNullableRtti.ToVariant<string>(TNullable<string>.Null)).IsNull,
     'a null managed type must round-trip as null');
+end;
+
+procedure TNullableRttiTests.NarrowingConversionsAreRejected;
+var
+  LMsg: string;
+  N: TNullable<Integer>;
+  LByte: TNullable<Byte>;
+  LU64: TNullable<UInt64>;
+  LI64: TNullable<Int64>;
+  LNum: TJSONNumber;
+  LVar: Variant;
+begin
+  { The four cases #26 reported, each asserted on BOTH halves: that it raises, and that
+    nothing was stored. Asserting only the exception would still pass if the wrapped value
+    had already been written, which is the defect itself -- it raised nothing and the
+    nullable reported HasValue for a number the caller never supplied. }
+
+  { Runtime setter. An Int64 straight from a JSON parser is the realistic source, and
+    2147483648 is one past High(Integer). }
+  N := TNullable<Integer>.Create(7);
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N, TValue.From<Int64>(2147483648));
+    end);
+  Assert.IsTrue(LMsg.Contains('2147483648') and LMsg.Contains('Integer'),
+    'the rejected value and the target must both be named; got: ' + LMsg);
+  Assert.AreEqual(7, N.Value, 'the prior value must survive a rejected narrowing write');
+
+  // Compile-time TValue unbox.
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromValue<Byte>(TValue.From<Integer>(256));
+    end);
+  Assert.IsTrue(LMsg.Contains('256') and LMsg.Contains('Byte'), 'got: ' + LMsg);
+
+  { Variant unbox, raising and non-raising. The Try form must report False rather than
+    raise -- and must not hand back a nullable holding the wrapped 0. }
+  LVar := 256;
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromVariant<Byte>(LVar);
+    end);
+  Assert.IsTrue(LMsg.Contains('256') and LMsg.Contains('Byte'), 'got: ' + LMsg);
+  LByte := 9;
+  Assert.IsFalse(TNullableRtti.TryFromVariant<Byte>(LVar, LByte),
+    'TryFromVariant must report False for a value that does not fit');
+  Assert.IsTrue(LByte.IsNull, 'a rejected Try must leave the output null, not holding a wrapped 0');
+
+  // JSON decode into a declared subrange -- the gap #8 left behind.
+  LNum := TJSONNumber.Create(13);
+  try
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.FromJSON<TRttiMonth>(LNum);
+      end);
+    Assert.IsTrue(LMsg.Contains('13') and LMsg.Contains('TRttiMonth'), 'got: ' + LMsg);
+  finally
+    LNum.Free;
+  end;
+
+  { Not in the ticket's table but the same defect, found while measuring it: the two
+    64-bit types wrap into EACH OTHER. High(UInt64) cast to Int64 stored -1, and Int64 -1
+    cast to UInt64 stored 18446744073709551615 -- a sign reinterpretation reported as a
+    successful conversion. Both are now refused. }
+  LI64 := 5;
+  Assert.IsFalse(TNullableRtti.TryFromVariant<Int64>(Variant(High(UInt64)), LI64),
+    'High(UInt64) must not become Int64 -1');
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromValue<UInt64>(TValue.From<Int64>(-1));
+    end);
+  Assert.IsTrue(LMsg.Contains('-1') and LMsg.Contains('UInt64'),
+    'a negative must not become a huge UInt64; got: ' + LMsg);
+
+  { And the guard must not have swallowed the legitimate extremes of those same types --
+    the whole range has to stay usable, or the fix is worse than the defect. }
+  LU64 := TNullableRtti.FromValue<UInt64>(TValue.From<UInt64>(High(UInt64)));
+  Assert.IsTrue(LU64.Value = High(UInt64), 'High(UInt64) must still store exactly');
+  LI64 := TNullableRtti.FromValue<Int64>(TValue.From<Int64>(Low(Int64)));
+  Assert.IsTrue(LI64.Value = Low(Int64), 'Low(Int64) must still store exactly');
+
+  { A target the bounds reader has no bounds for must be handed to the RTL untouched
+    rather than refused. An Integer widening into a TNullable<Double> is that case, and it
+    is the one that proves the check DECLINES TO DECIDE outside the integer family instead
+    of rejecting by default -- the ticket's "do not widen what is accepted" cuts both
+    ways, and a bounds reader that answered for tkFloat would break this. }
+  Assert.AreEqual(Extended(3), Extended(TNullableRtti.FromValue<Double>(TValue.From<Integer>(3)).Value), 1E-9,
+    'an Integer must still widen into a TNullable<Double>');
+end;
+
+procedure TNullableRttiTests.DeclaredSubrangesUseTheirDeclaredBounds;
+var
+  LMonth: TNullable<TRttiMonth>;
+  LNeg: TNullable<TRttiSignedSmall>;
+  LMid: TNullable<TRttiMidRange>;
+  N: TNullable<TRttiMonth>;
+begin
+  { The distinction this ticket turns on. A 1..12 is STORED in an unsigned byte, so the
+    storage width accepts 13 and 200 alike; only the DECLARED bounds reject them. Both ends
+    of each declaration must still be accepted, or the check has merely replaced silent
+    corruption with a false refusal.
+
+    Driven through FromValue rather than JSON here so the TValue path carries the check
+    too -- the JSON path is covered by OrdinalRangeEndsAndOverflowsAreChecked. }
+  LMonth := TNullableRtti.FromValue<TRttiMonth>(TValue.From<Integer>(1));
+  Assert.AreEqual(1, Integer(LMonth.Value), 'the declared low end must be accepted');
+  LMonth := TNullableRtti.FromValue<TRttiMonth>(TValue.From<Integer>(12));
+  Assert.AreEqual(12, Integer(LMonth.Value), 'the declared high end must be accepted');
+
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.FromValue<TRttiMonth>(TValue.From<Integer>(0));
+    end,
+    ENullableConversion, 'one below the declared low end must be rejected');
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.FromValue<TRttiMonth>(TValue.From<Integer>(13));
+    end,
+    ENullableConversion, 'one above the declared high end must be rejected');
+
+  { A subrange whose low end is NEGATIVE, which reaches the signed arm of the bounds
+    reader -- the unsigned arm would read -5 back as 4294967291 and accept anything. }
+  LNeg := TNullableRtti.FromValue<TRttiSignedSmall>(TValue.From<Integer>(-5));
+  Assert.AreEqual(-5, Integer(LNeg.Value));
+  LNeg := TNullableRtti.FromValue<TRttiSignedSmall>(TValue.From<Integer>(5));
+  Assert.AreEqual(5, Integer(LNeg.Value));
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.FromValue<TRttiSignedSmall>(TValue.From<Integer>(-6));
+    end,
+    ENullableConversion);
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.FromValue<TRttiSignedSmall>(TValue.From<Integer>(6));
+    end,
+    ENullableConversion);
+
+  { A subrange that does not start at zero, so a "0..Max" shortcut would pass it. }
+  LMid := TNullableRtti.FromValue<TRttiMidRange>(TValue.From<Integer>(200));
+  Assert.AreEqual(200, Integer(LMid.Value));
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.FromValue<TRttiMidRange>(TValue.From<Integer>(199));
+    end,
+    ENullableConversion, '199 is outside a declared 200..300');
+
+  { The runtime setter reaches the same bounds through the same routine -- pinned here so
+    the two layers cannot drift apart, which is what "one checked routine" buys. }
+  N := TNullable<TRttiMonth>.Create(6);
+  Assert.WillRaise(
+    procedure
+    begin
+      TNullableRtti.SetInstanceValue(TypeInfo(TNullable<TRttiMonth>), @N, TValue.From<Integer>(13));
+    end,
+    ENullableConversion, 'the runtime setter must range-check a subrange too');
+  Assert.AreEqual(6, Integer(N.Value), 'and leave the destination alone');
+end;
+
+procedure TNullableRttiTests.OrdinalRangeEndsAndOverflowsAreChecked;
+
+  { Both helpers decode a literal numeric TOKEN, so the extremes that no Delphi integer
+    literal can express on both sides of the comparison -- High(UInt64), one past it --
+    are reachable by the same code path as the small cases. }
+  procedure Accepts(ATypeInfo: PTypeInfo; const AToken: string);
+  var
+    LNum: TJSONNumber;
+    LDecoded: TValue;
+    LU: UInt64;
+    LI: Int64;
+  begin
+    LNum := TJSONNumber.Create(AToken);
+    try
+      LDecoded := TNullableRtti.JSONToValue(ATypeInfo, LNum);
+      { Compared back against the token rather than merely asserting that nothing raised.
+        A truncating decode raises nothing -- that IS the defect -- so an exception-only
+        check would have passed throughout. }
+      if TryStrToUInt64(AToken, LU) and (LU > UInt64(High(Int64))) then
+        Assert.AreEqual(AToken, UIntToStr(LDecoded.AsUInt64),
+          GetTypeName(ATypeInfo) + ': ' + AToken + ' must decode to exactly itself')
+      else
+      begin
+        Assert.IsTrue(TryStrToInt64(AToken, LI), 'the test token must itself parse: ' + AToken);
+        Assert.IsTrue(LDecoded.AsOrdinal = LI,
+          GetTypeName(ATypeInfo) + ': ' + AToken + ' must decode to exactly itself, got ' +
+          IntToStr(LDecoded.AsOrdinal));
+      end;
+    finally
+      LNum.Free;
+    end;
+  end;
+
+  procedure Rejects(ATypeInfo: PTypeInfo; const AToken: string);
+  var
+    LNum: TJSONNumber;
+  begin
+    LNum := TJSONNumber.Create(AToken);
+    try
+      Assert.WillRaise(
+        procedure
+        begin
+          TNullableRtti.JSONToValue(ATypeInfo, LNum);
+        end,
+        ENullableConversion,
+        GetTypeName(ATypeInfo) + ': ' + AToken + ' must be rejected, not truncated');
+    finally
+      LNum.Free;
+    end;
+  end;
+
+begin
+  { Both ends of every ordinal range this unit decodes, and one step outside each end.
+    The ends are where an off-by-one in the bounds reader hides: a check that used < where
+    it meant <= still rejects only one value, and only the extreme one. }
+  Accepts(TypeInfo(ShortInt), '-128');     Accepts(TypeInfo(ShortInt), '127');
+  Rejects(TypeInfo(ShortInt), '-129');     Rejects(TypeInfo(ShortInt), '128');
+
+  Accepts(TypeInfo(Byte), '0');            Accepts(TypeInfo(Byte), '255');
+  Rejects(TypeInfo(Byte), '-1');           Rejects(TypeInfo(Byte), '256');
+
+  Accepts(TypeInfo(SmallInt), '-32768');   Accepts(TypeInfo(SmallInt), '32767');
+  Rejects(TypeInfo(SmallInt), '-32769');   Rejects(TypeInfo(SmallInt), '32768');
+
+  Accepts(TypeInfo(Word), '0');            Accepts(TypeInfo(Word), '65535');
+  Rejects(TypeInfo(Word), '-1');           Rejects(TypeInfo(Word), '65536');
+
+  Accepts(TypeInfo(Integer), '-2147483648'); Accepts(TypeInfo(Integer), '2147483647');
+  Rejects(TypeInfo(Integer), '-2147483649'); Rejects(TypeInfo(Integer), '2147483648');
+
+  { Cardinal is the reason #8 would not read TTypeData.MaxValue at all: its declared
+    maximum arrives through a signed Integer field as -1. Both ends must decode. }
+  Accepts(TypeInfo(Cardinal), '0');        Accepts(TypeInfo(Cardinal), '4294967295');
+  Rejects(TypeInfo(Cardinal), '-1');       Rejects(TypeInfo(Cardinal), '4294967296');
+
+  { The 64-bit pair. One step outside either end of these is refused by the string parser
+    rather than by the bounds check -- still ENullableConversion, and still not a wrap. }
+  Accepts(TypeInfo(Int64), '-9223372036854775808'); Accepts(TypeInfo(Int64), '9223372036854775807');
+  Rejects(TypeInfo(Int64), '-9223372036854775809'); Rejects(TypeInfo(Int64), '9223372036854775808');
+
+  Accepts(TypeInfo(UInt64), '0');          Accepts(TypeInfo(UInt64), '18446744073709551615');
+  Rejects(TypeInfo(UInt64), '-1');         Rejects(TypeInfo(UInt64), '18446744073709551616');
+
+  { Declared subranges through the JSON path, including the two whose maxima do not fit a
+    signed reading of their own type data. }
+  Accepts(TypeInfo(TRttiMonth), '1');      Accepts(TypeInfo(TRttiMonth), '12');
+  Rejects(TypeInfo(TRttiMonth), '0');      Rejects(TypeInfo(TRttiMonth), '13');
+
+  Accepts(TypeInfo(TRttiMidRange), '200'); Accepts(TypeInfo(TRttiMidRange), '300');
+  Rejects(TypeInfo(TRttiMidRange), '199'); Rejects(TypeInfo(TRttiMidRange), '301');
+
+  Accepts(TypeInfo(TRttiBigCardinal), '0'); Accepts(TypeInfo(TRttiBigCardinal), '3000000000');
+  Rejects(TypeInfo(TRttiBigCardinal), '-1'); Rejects(TypeInfo(TRttiBigCardinal), '3000000001');
+
+  { An Int64 SUBRANGE is declarable and had the identical defect -- measured, 20000000000
+    cast into a declared 0..10000000000 and stored 20000000000. }
+  Accepts(TypeInfo(TRttiBigInt64), '0');   Accepts(TypeInfo(TRttiBigInt64), '10000000000');
+  Rejects(TypeInfo(TRttiBigInt64), '-1');  Rejects(TypeInfo(TRttiBigInt64), '10000000001');
+end;
+
+procedure TNullableRttiTests.RejectedNarrowingPreservesDestination;
+var
+  N: TNullable<Integer>;
+  LTri: TTriStateInteger;
+  LNum: TJSONNumber;
+begin
+  { Data preservation, asserted separately from the exception for the same reason #29's
+    equivalent is: a rejected write that had already stored the wrapped value would still
+    raise, and an exception-only test could not tell the two apart. Confirmed rather than
+    assumed -- both raises in SetInstanceValue happen before any field is touched, and
+    SetTriStateValue writes FIsSet only after the nested write returns. }
+  N := TNullable<Integer>.Create(4242);
+  try
+    TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N, TValue.From<Int64>(2147483648));
+    Assert.Fail('a narrowing write must not be accepted');
+  except
+    on E: ENullableConversion do
+      ; // expected
+  end;
+  Assert.IsTrue(N.HasValue, 'a rejected narrowing write must not clear the nullable');
+  Assert.AreEqual(4242, N.Value, 'a rejected narrowing write must not overwrite the nullable');
+
+  { A NULL destination must also be left null rather than becoming a present wrapped
+    value -- the opposite starting state, and the one a serializer actually begins from. }
+  N := TNullable<Integer>.Null;
+  try
+    TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N, TValue.From<Int64>(-2147483649));
+    Assert.Fail('a narrowing write must not be accepted');
+  except
+    on E: ENullableConversion do
+      ; // expected
+  end;
+  Assert.IsTrue(N.IsNull, 'a rejected narrowing write must leave a null destination null');
+
+  { Tri-state: the state must stay Value with the old contents, not slide to Null or
+    Unset, and not claim presence over a value that was never written. }
+  LTri := 1234;
+  LNum := TJSONNumber.Create(Int64(2147483648));
+  try
+    try
+      TNullableRtti.TriStateFromJSON(TypeInfo(TTriStateInteger), @LTri, LNum);
+      Assert.Fail('a narrowing decode must not reach the tri-state');
+    except
+      on E: ENullableConversion do
+        ; // expected
+    end;
+  finally
+    LNum.Free;
+  end;
+  Assert.IsTrue(TNullableRtti.Presence(TypeInfo(TTriStateInteger), @LTri) = tspValue,
+    'a rejected narrowing decode must leave the tri-state in the Value state');
+  Assert.AreEqual(1234, LTri.Value, 'and must not overwrite its contents');
 end;
 
 procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;

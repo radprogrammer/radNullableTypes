@@ -121,6 +121,10 @@ type
     class function TypeNameOf(ATypeInfo: PTypeInfo): string; static;
     class function IsBooleanType(ATypeInfo: PTypeInfo): Boolean; static;
     class function IsUnsigned64(ATypeInfo: PTypeInfo): Boolean; static;
+    class function DeclaredIntegerBounds(ATypeInfo: PTypeInfo; out ALow, AHigh: Int64; out AIsUInt64: Boolean): Boolean; static;
+    class function TryCheckedCast(const AValue: TValue; ATargetType: PTypeInfo; out AResult: TValue; out ARangeError: string): Boolean; static;
+    class function TryCheckedAs<T>(const AValue: TValue; out AResult: T; out ARangeError: string): Boolean; static;
+    class function TryVariantTo<T>(const AValue: Variant; out ANullable: TNullable<T>; out ARangeError: string): Boolean; static;
     class function NumericText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function StringText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean; static;
@@ -615,6 +619,170 @@ begin
 end;
 
 
+class function TNullableRtti.DeclaredIntegerBounds(ATypeInfo: PTypeInfo; out ALow, AHigh: Int64; out AIsUInt64: Boolean): Boolean;
+var
+  LData: PTypeData;
+begin
+  { THE ONE PLACE INTEGER BOUNDS ARE DECIDED (#26). Every write now reaches it through
+    TryCheckedCast, so a limit cannot be right in one conversion path and wrong in
+    another -- four partially overlapping guards is what that ticket was filed about.
+
+    DECLARED bounds, not the storage width, which is the distinction #8 missed: it took
+    the limits from OrdType alone, so a subrange such as 1..12 was checked against
+    -128..127 and accepted 13. Returns False for every other kind; the caller then hands
+    the value to the RTL unexamined, exactly as before. }
+  ALow := 0;
+  AHigh := 0;
+  AIsUInt64 := False;
+  if ATypeInfo = nil then
+    Exit(False);
+
+  LData := GetTypeData(ATypeInfo);
+  case ATypeInfo^.Kind of
+    tkInteger:
+      begin
+        { MinValue / MaxValue are typed Integer in TTypeData, so for the three unsigned
+          OrdTypes they must be read back as Cardinal -- otherwise Cardinal's maximum
+          arrives as -1 and every Cardinal looks out of range. That inversion is exactly
+          why #8 avoided these fields; reinterpreting by OrdType is what makes them
+          usable, and the declared Min comes along with it. }
+        case LData^.OrdType of
+          otSByte, otSWord, otSLong:
+            begin
+              ALow := LData^.MinValue;
+              AHigh := LData^.MaxValue;
+            end;
+          otUByte, otUWord, otULong:
+            begin
+              ALow := Cardinal(LData^.MinValue);
+              AHigh := Cardinal(LData^.MaxValue);
+            end;
+        else
+          { An OrdType this unit does not know. Decide nothing rather than guess a
+            limit -- a wrong bound here would reject values that are legal. }
+          Exit(False);
+        end;
+        Result := True;
+      end;
+
+    tkInt64:
+      begin
+        { UInt64's declared maximum cannot be held in the signed field that reports it,
+          which is why it comes back inverted (Min 0 > Max -1). Flagged rather than
+          squeezed into AHigh: with the flag set, AHigh is High(Int64) and anything ABOVE
+          it is accepted too, which is the only way to express the full range in Int64
+          terms. A plain Int64 subrange reports honest bounds and needs nothing special --
+          and it does have the same defect: measured, Int64(20000000000) casts into a
+          declared 0..10000000000 and stores 20000000000. }
+        AIsUInt64 := IsUnsigned64(ATypeInfo);
+        if AIsUInt64 then
+        begin
+          ALow := 0;
+          AHigh := High(Int64);
+        end
+        else
+        begin
+          ALow := LData^.MinInt64Value;
+          AHigh := LData^.MaxInt64Value;
+        end;
+        Result := True;
+      end;
+  else
+    Result := False;
+  end;
+end;
+
+
+class function TNullableRtti.TryCheckedCast(const AValue: TValue; ATargetType: PTypeInfo; out AResult: TValue; out ARangeError: string): Boolean;
+var
+  LLow, LHigh, LSigned: Int64;
+  LUnsigned: UInt64;
+  LTargetIsUInt64, LSourceExceedsInt64, LFits: Boolean;
+begin
+  { The checked conversion every field write goes through. Returns False with ARangeError
+    carrying a finished message when the value is outside the target's declared bounds,
+    and False with ARangeError EMPTY when the RTL simply refuses the cast -- a caller that
+    can reach both words the second itself, because each layer names a different target
+    shape (TNullable<T>, the inner T). The two JSON callers reach only the first, since
+    they build the source TValue themselves, and keep their own wording for it. }
+  ARangeError := '';
+  { LSigned is deliberately NOT pre-set -- both arms of the branch below assign it, and the
+    compiler proves that (H2077 on an initializer here). LUnsigned and the two bounds are,
+    because it cannot: each is read only on a path that also writes it. }
+  LLow := 0;
+  LHigh := 0;
+  LUnsigned := 0;
+
+  { A value already of the target type is stored unchanged -- the same short circuit
+    TValue.TryCast makes internally. Deliberately placed BEFORE the range check: storing a
+    T into a T is not a conversion, so a subrange variable that somehow already holds an
+    out-of-declaration value must not start being rejected by this. }
+  if (ATargetType <> nil) and (AValue.TypeInfo = ATargetType) then
+  begin
+    AResult := AValue;
+    Exit(True);
+  end;
+
+  { ONLY an integer-family source landing in an integer-family target can wrap silently,
+    which is why nothing else is examined. Measured on all four versions, both platforms:
+    the RTL refuses tkInteger -> tkEnumeration, tkInteger -> tkChar and tkFloat -> tkInteger
+    outright (Conversions[] holds ConvFail for those pairs), so there is no silent path to
+    guard there -- and widening the check to tkEnumeration would be actively wrong, since
+    LongBool declares the full Integer range while Boolean declares 0..1 and the extended
+    Booleans store True as all-bits-set (#31). }
+  if (AValue.TypeInfo <> nil) and (AValue.TypeInfo^.Kind in [tkInteger, tkInt64]) and
+    DeclaredIntegerBounds(ATargetType, LLow, LHigh, LTargetIsUInt64) then
+  begin
+    { AsOrdinal honours the SOURCE OrdType, so a Cardinal above High(Integer) arrives as
+      the positive value it is. For tkInt64 it returns the signed field instead, so an
+      unsigned 64-bit source has to be read through AsUInt64 first or High(UInt64) would
+      present itself as -1 and be rejected as negative. }
+    if (AValue.TypeInfo^.Kind = tkInt64) and IsUnsigned64(AValue.TypeInfo) then
+    begin
+      LUnsigned := AValue.AsUInt64;
+      LSourceExceedsInt64 := LUnsigned > UInt64(High(Int64));
+      LSigned := Int64(LUnsigned);
+    end
+    else
+    begin
+      LSourceExceedsInt64 := False;
+      LSigned := AValue.AsOrdinal;
+    end;
+
+    if LSourceExceedsInt64 then
+      LFits := LTargetIsUInt64
+    else
+      LFits := (LSigned >= LLow) and (LSigned <= LHigh);
+
+    if not LFits then
+    begin
+      AResult := TValue.Empty;
+      if LSourceExceedsInt64 then
+        ARangeError := Format('Value %s is out of range for %s', [UIntToStr(LUnsigned), TypeNameOf(ATargetType)])
+      else
+        ARangeError := Format('Value %d is out of range for %s', [LSigned, TypeNameOf(ATargetType)]);
+      Exit(False);
+    end;
+  end;
+
+  Result := AValue.TryCast(ATargetType, AResult);
+end;
+
+
+class function TNullableRtti.TryCheckedAs<T>(const AValue: TValue; out AResult: T; out ARangeError: string): Boolean;
+var
+  LCast: TValue;
+begin
+  { The compile-time layer's unbox, routed through the same TryCheckedCast the runtime
+    layer uses so the bounds stay decided in one place. The second step cannot narrow
+    again: a successful cast leaves LCast holding TypeInfo(T) exactly, so TryAsType<T>
+    takes TryCast's identical-type short circuit. }
+  Result := TryCheckedCast(AValue, System.TypeInfo(T), LCast, ARangeError);
+  if Result then
+    Result := LCast.TryAsType<T>(AResult);
+end;
+
+
 { Compile-time layer }
 
 class function TNullableRtti.ToVariant<T>(const ANullable: TNullable<T>): Variant;
@@ -647,16 +815,35 @@ end;
 
 
 class function TNullableRtti.FromVariant<T>(const AValue: Variant): TNullable<T>;
+var
+  LRangeError: string;
 begin
-  if not TryFromVariant<T>(AValue, Result) then
-    raise ENullableConversion.CreateFmt('Cannot convert Variant of type %s to TNullable<%s>', [VarTypeAsText(VarType(AValue)), TypeNameOf(System.TypeInfo(T))]);
+  { Goes to the shared implementation rather than through TryFromVariant, only so the
+    out-of-range reason survives. Saying "Cannot convert Variant of type Integer to
+    TNullable<Byte>" for the value 256 names the wrong culprit -- the TYPE converts fine,
+    the VALUE does not fit -- and that confusion is the thing #26 is about. }
+  if not TryVariantTo<T>(AValue, Result, LRangeError) then
+    if LRangeError <> '' then
+      raise ENullableConversion.Create(LRangeError)
+    else
+      raise ENullableConversion.CreateFmt('Cannot convert Variant of type %s to TNullable<%s>', [VarTypeAsText(VarType(AValue)), TypeNameOf(System.TypeInfo(T))]);
 end;
 
 
 class function TNullableRtti.TryFromVariant<T>(const AValue: Variant; out ANullable: TNullable<T>): Boolean;
 var
+  LRangeError: string;
+begin
+  { A Try function reports False and says nothing, so the reason is discarded here. }
+  Result := TryVariantTo<T>(AValue, ANullable, LRangeError);
+end;
+
+
+class function TNullableRtti.TryVariantTo<T>(const AValue: Variant; out ANullable: TNullable<T>; out ARangeError: string): Boolean;
+var
   LValue: T;
 begin
+  ARangeError := '';
   if VarIsClear(AValue) or VarIsNull(AValue) or VarIsEmpty(AValue) then
   begin
     ANullable := TNullable<T>.Null;
@@ -672,9 +859,13 @@ begin
     converted" (EVariantTypeCastError descends from it). No catch-all: a bug elsewhere must
     still surface rather than being reported as an unconvertible Variant. Note an
     unconvertible SCALAR already behaved correctly -- TryAsType returns False for it -- so
-    only the cannot-box-at-all path needed this. }
+    only the cannot-box-at-all path needed this.
+
+    TryCheckedAs rather than TryAsType: a Variant holding 256 boxed into a TNullable<Byte>
+    used to come back True with 0 stored, because the RTL reports a narrowing ordinal cast
+    as a SUCCESS (#26). }
   try
-    Result := TValue.FromVariant(AValue).TryAsType<T>(LValue);
+    Result := TryCheckedAs<T>(TValue.FromVariant(AValue), LValue, ARangeError);
   except
     on E: EVariantError do
       Result := False;
@@ -699,14 +890,20 @@ end;
 class function TNullableRtti.FromValue<T>(const AValue: TValue): TNullable<T>;
 var
   LValue: T;
+  LRangeError: string;
 begin
   if AValue.IsEmpty then
     Exit(TNullable<T>.Null);
-  { TryAsType rather than AsType so a mismatch raises ENullableConversion instead of
-    a bare EInvalidCast -- the same treatment FromVariant already gave this case. }
-  if not AValue.TryAsType<T>(LValue) then
-    raise ENullableConversion.CreateFmt('Cannot convert a %s to TNullable<%s>',
-      [TypeNameOf(AValue.TypeInfo), TypeNameOf(System.TypeInfo(T))]);
+  { TryCheckedAs rather than AsType so a mismatch raises ENullableConversion instead of
+    a bare EInvalidCast -- the same treatment FromVariant already gave this case -- and so
+    a narrowing ordinal cast is refused rather than reported as a success. TryAsType alone
+    stored the low bytes: an Integer 256 became a Byte 0 with HasValue set (#26). }
+  if not TryCheckedAs<T>(AValue, LValue, LRangeError) then
+    if LRangeError <> '' then
+      raise ENullableConversion.Create(LRangeError)
+    else
+      raise ENullableConversion.CreateFmt('Cannot convert a %s to TNullable<%s>',
+        [TypeNameOf(AValue.TypeInfo), TypeNameOf(System.TypeInfo(T))]);
   Result := TNullable<T>.Create(LValue);
 end;
 
@@ -722,13 +919,20 @@ end;
 class function TNullableRtti.FromJSON<T>(const AJSON: TJSONValue): TNullable<T>;
 var
   LValue: T;
+  LRangeError: string;
 begin
   if (AJSON = nil) or (AJSON is TJSONNull) then
     Exit(TNullable<T>.Null);
   { JSONToValue already raises ENullableConversion for a bad payload; this guards the
     final unbox, which would otherwise leak EInvalidCast when the decoded TValue
-    cannot become T (e.g. a Double decode targeting a TNullable<Single>). }
-  if not JSONToValue(System.TypeInfo(T), AJSON).TryAsType<T>(LValue) then
+    cannot become T (e.g. a Double decode targeting a TNullable<Single>). Checked as well
+    as guarded, for the same reason FromValue is: JSONToValue is handed TypeInfo(T), so
+    for an integer T it has already range-checked and raised with the detail -- but nothing
+    guarantees a future decode branch returns the exact T, and an unbox that narrows
+    silently would undo the check immediately above it (#26). The range message is
+    therefore discarded here: by the time this line decides anything, the informative
+    version has already been raised from inside JSONToValue. }
+  if not TryCheckedAs<T>(JSONToValue(System.TypeInfo(T), AJSON), LValue, LRangeError) then
     raise ENullableConversion.CreateFmt('Decoded JSON cannot be stored in TNullable<%s>',
       [TypeNameOf(System.TypeInfo(T))]);
   Result := TNullable<T>.Create(LValue);
@@ -800,6 +1004,7 @@ class procedure TNullableRtti.SetInstanceValue(ATypeInfo: PTypeInfo; AInstance: 
 var
   LInfo: TNullableTypeInfo;
   LValue: TValue;
+  LRangeError: string;
 begin
   LInfo := CheckNullable(ATypeInfo);
 
@@ -814,10 +1019,16 @@ begin
     Exit;
   end;
 
-  if AValue.TypeInfo = LInfo.ValueType then
-    LValue := AValue
-  else if not AValue.TryCast(LInfo.ValueType, LValue) then
-    raise ENullableConversion.CreateFmt('Cannot store a %s into %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
+  { TryCheckedCast, not a bare TryCast: the RTL reports a narrowing ordinal cast as a
+    SUCCESS while storing the low bytes, so an Int64 2147483648 arriving from a JSON
+    parser landed in a TNullable<Integer> as -2147483648 with HasValue set -- a value the
+    caller never supplied, and no exception to catch (#26). Both raises happen BEFORE any
+    field write, which is what leaves a rejected destination exactly as it was. }
+  if not TryCheckedCast(AValue, LInfo.ValueType, LValue, LRangeError) then
+    if LRangeError <> '' then
+      raise ENullableConversion.Create(LRangeError)
+    else
+      raise ENullableConversion.CreateFmt('Cannot store a %s into %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
 
   LInfo.ValueField.SetValue(AInstance, LValue);
   LInfo.HasValueField.SetValue(AInstance, TValue.From<Boolean>(True));
@@ -1114,11 +1325,13 @@ var
   LText: string;
   LOrdinal: Integer;
   LFS: TFormatSettings;
-  LI64, LLo, LHi: Int64;
+  LI64: Int64;
   LU64: UInt64;
   LCur: Currency;
   LDbl: Double;
   LDateTime: TDateTime;
+  LParsed: TValue;
+  LRangeError: string;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot decode a value with no type information');
@@ -1128,44 +1341,46 @@ begin
   case ATypeInfo^.Kind of
     tkInteger:
       begin
-        { tkInteger spans Byte..Cardinal. FromOrdinal stores the low bytes with
-          no bounds check, so an out-of-range value would truncate silently.
-          Range-check against the declared ordinal bounds first. OrdType is used
-          rather than TTypeData.MaxValue because Cardinal's (otULong) max reads
-          back as -1 through the signed MaxValue field. }
+        { tkInteger spans Byte..Cardinal and every declared subrange of them. FromOrdinal
+          stores the low bytes with no bounds check, so an out-of-range value truncates
+          silently. #8 added a check here but derived the limits from OrdType alone, which
+          is the STORAGE width: a subrange declared 1..12 was checked against -128..127
+          and accepted 13 (#26). The one checked conversion decides the bounds now, from
+          the declared Min/Max, so this branch no longer carries limits of its own. }
         LText := NumericText(ATypeInfo, AJSON);
         if not TryStrToInt64(LText, LI64) then
           raise ENullableConversion.CreateFmt('"%s" is not a valid integer for %s', [LText, TypeNameOf(ATypeInfo)]);
-        case GetTypeData(ATypeInfo)^.OrdType of
-          otSByte: begin LLo := Low(ShortInt); LHi := High(ShortInt); end;
-          otUByte: begin LLo := 0;             LHi := High(Byte); end;
-          otSWord: begin LLo := Low(SmallInt); LHi := High(SmallInt); end;
-          otUWord: begin LLo := 0;             LHi := High(Word); end;
-          otSLong: begin LLo := Low(Integer);  LHi := High(Integer); end;
-          otULong: begin LLo := 0;             LHi := High(Cardinal); end;
-        else
-          begin LLo := Low(Integer); LHi := High(Integer); end;
-        end;
-        if (LI64 < LLo) or (LI64 > LHi) then
+        { The range message this branch has always produced, rather than the one
+          TryCheckedCast composes: an Int64 source into a tkInteger target cannot fail for
+          any OTHER reason -- the RTL has a conversion for that pair on every supported
+          version -- so there is nothing here for a second arm to report. }
+        if not TryCheckedCast(TValue.From<Int64>(LI64), ATypeInfo, Result, LRangeError) then
           raise ENullableConversion.CreateFmt('JSON value %d is out of range for %s', [LI64, TypeNameOf(ATypeInfo)]);
-        Result := TValue.FromOrdinal(ATypeInfo, LI64);
       end;
 
     tkInt64:
       begin
+        { Parsed in the target's own signedness so the full Int64 and UInt64 ranges
+          survive, then put through the same checked conversion as tkInteger -- an Int64
+          SUBRANGE is declarable and wraps identically (measured: Int64 20000000000 cast
+          into a declared 0..10000000000 stored 20000000000), and Int64 and UInt64
+          themselves take the identical-type short circuit, so nothing is narrowed for
+          them. }
         LText := NumericText(ATypeInfo, AJSON);
         if IsUnsigned64(ATypeInfo) then
         begin
           if not TryStrToUInt64(LText, LU64) then
             raise ENullableConversion.CreateFmt('"%s" is not a valid UInt64', [LText]);
-          Result := TValue.From<UInt64>(LU64);
+          LParsed := TValue.From<UInt64>(LU64);
         end
         else
         begin
           if not TryStrToInt64(LText, LI64) then
             raise ENullableConversion.CreateFmt('"%s" is not a valid Int64', [LText]);
-          Result := TValue.From<Int64>(LI64);
+          LParsed := TValue.From<Int64>(LI64);
         end;
+        if not TryCheckedCast(LParsed, ATypeInfo, Result, LRangeError) then
+          raise ENullableConversion.CreateFmt('"%s" is out of range for %s', [LText, TypeNameOf(ATypeInfo)]);
       end;
 
     tkFloat:

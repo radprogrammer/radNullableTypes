@@ -1319,6 +1319,7 @@ Acceptance criteria:
 ---
 Title: Narrowing integer conversions wrap silently in every conversion path and on every supported version
 Issue: #26
+Status: closed
 Labels: bug, priority-high
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced on 10.4
@@ -2492,3 +2493,52 @@ Acceptance criteria:
       where the parsed-results verdict already applies
 - [ ] The ConsoleProject template is updated too, or a pointer to this ticket is left where
       whoever maintains it will find it
+---
+Title: ValueToJSON emits a negative token for a Cardinal-width integer subrange
+Issue: #44
+Labels: bug, priority-medium
+Body:
+Found while completing #26 and independently reproduced on 10.4 Sydney, 11 Alexandria,
+12 Athens and 13 Florence, both platforms. This is the ENCODE direction of the same
+family of defect #26 fixed on the decode side, and it is NOT covered by that work --
+#26 only turns silent truncation on the way IN into a clean rejection.
+
+`ValueToJSON`'s `tkInteger` branch reads the value with `TValue.AsInt64`. That accessor
+special-cases `Int64`, `UInt64` and `Cardinal` by exact type identity and falls through to
+`AsInteger` -- which returns the signed long field -- for every other `tkInteger` type. A
+declared subrange with `otULong` storage is therefore sign-extended. Measured:
+
+    type TBigCard = 0..3000000000;
+
+    TValue.FromOrdinal(TypeInfo(TBigCard), 3000000000).AsOrdinal  =  3000000000
+    TValue.FromOrdinal(TypeInfo(TBigCard), 3000000000).AsInt64    = -1294967296
+    ValueToJSON(TypeInfo(TBigCard), that value).ToJSON            = -1294967296
+
+Plain `Cardinal` is correct, because `AsInt64` names it explicitly. So the defect is
+specific to a DECLARED SUBRANGE whose maximum sits above `High(Integer)`, which is exactly
+the shape #26 taught the decoder to handle -- the decoder now accepts 3000000000 into that
+type and the encoder then writes it back out as a negative number. A round trip through
+this unit's own JSON therefore loses the value, and a consumer reading the output sees a
+number the field could never hold.
+
+Implementation notes:
+- `AValue.AsOrdinal` is the accessor that honours the source `OrdType` (measured: it
+  returns 3000000000 for the case above). Switching the `tkInteger` branch to it looks
+  like the whole fix, but confirm rather than assume -- `AsOrdinal` raises `EInvalidCast`
+  for a non-ordinal TValue where `AsInt64` has its own conversion path, and the branch sits
+  inside the `ValueToJSON` try/except that translates `EInvalidCast` (I-14), so verify the
+  error contract still holds for a mismatched TValue.
+- Check the `tkInt64` branch at the same time rather than assuming it is clean: it reads
+  `AsUInt64` / `AsInt64` by `IsUnsigned64`, which is correct for `Int64` and `UInt64`
+  themselves and appears correct for an `Int64` subrange -- but that was reasoned, not
+  measured.
+- `tkEnumeration` uses `AsOrdinal` already and is unaffected.
+
+Acceptance criteria:
+- [ ] A `0..3000000000` subrange holding its declared maximum encodes as `3000000000`
+- [ ] A full encode/decode round trip through this unit preserves that value, and the
+      equivalent for a signed subrange and for plain `Cardinal`
+- [ ] Both ends of a Cardinal-width subrange are covered, not only the maximum
+- [ ] The I-14 error contract still holds for a `tkInteger` target handed a TValue of
+      another kind
+- [ ] All four Delphi versions pass, both platforms

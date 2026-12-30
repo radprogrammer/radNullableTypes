@@ -1,10 +1,10 @@
 # Test Results -- radNullable.Tests.exe
 
-**PASSED** -- 121 of 121 executed tests passed.
+**PASSED** -- 125 of 125 executed tests passed.
 
 | Total | Passed | Failed | Errors | Ignored |
 |------:|-------:|-------:|-------:|--------:|
-| 121 | 121 | 0 | 0 | 0 |
+| 125 | 125 | 0 | 0 | 0 |
 
 <details><summary>Per-fixture results (7)</summary>
 
@@ -14,7 +14,7 @@
 | TDUnitXToolingValidation | 2 | 2 | 0 | 0 | 0 |
 | TNullableComparerSetTests | 7 | 7 | 0 | 0 | 0 |
 | TNullableCoreTests | 27 | 27 | 0 | 0 | 0 |
-| TNullableRttiTests | 53 | 53 | 0 | 0 | 0 |
+| TNullableRttiTests | 57 | 57 | 0 | 0 | 0 |
 | TTriStateRttiTests | 13 | 13 | 0 | 0 | 0 |
 | TTriStateTests | 15 | 15 | 0 | 0 | 0 |
 
