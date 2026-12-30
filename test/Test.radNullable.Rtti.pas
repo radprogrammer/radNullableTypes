@@ -96,6 +96,14 @@ type
       original. }
     [Test] procedure JsonRoundTripExtendedBooleans;
     [Test] procedure DecodedBooleanUsesTheTypesOwnTrue;
+
+    { #30. RFC 8259 has no NaN or infinity literal, so the encoder must refuse one rather
+      than emit the bare NAN / INF tokens it used to; an out-of-range float must be
+      rejected on decode rather than leaking EOverflow (10.4/11) or silently becoming
+      infinity (12/13); and a Double must survive the round trip exactly. }
+    [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
+    [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
+    [Test] procedure JsonDoubleEmitsExactText;
   end;
 
 implementation
@@ -103,6 +111,7 @@ implementation
 uses
   System.SysUtils,
   System.TypInfo,
+  System.Math,
   System.Rtti,
   System.Variants,
   System.JSON,
@@ -146,6 +155,20 @@ begin
   end;
   Assert.Fail('expected ENullableConversion but no exception was raised');
   Result := '';
+end;
+
+{ Encodes a value and returns its JSON text, freeing the node. Keeps the ownership
+  discipline (I-10) out of the assertions, which otherwise need a try/finally each. }
+function CaptureJson(ATypeInfo: PTypeInfo; const AValue: TValue): string;
+var
+  LJson: TJSONValue;
+begin
+  LJson := TNullableRtti.ValueToJSON(ATypeInfo, AValue);
+  try
+    Result := LJson.ToJSON;
+  finally
+    LJson.Free;
+  end;
 end;
 
 { TNullableRttiTests }
@@ -1388,6 +1411,148 @@ begin
   finally
     LJSON.Free;
   end;
+end;
+
+procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;
+
+  procedure AssertRefused(ATypeInfo: PTypeInfo; const AValue: TValue; const AWhat: string);
+  var
+    LMsg: string;
+  begin
+    LMsg := CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.ValueToJSON(ATypeInfo, AValue).Free;
+      end);
+    Assert.IsTrue(LMsg.Contains(GetTypeName(ATypeInfo)), AWhat + ': the message must name the type; got: ' + LMsg);
+  end;
+
+begin
+  { These used to emit the bare tokens NAN and INF, which are not JSON at all -- no
+    conforming parser reads them back, so the value was unrecoverable rather than merely
+    imprecise. Asserting the exception rather than the output on purpose: there is no
+    correct token to compare against. }
+  AssertRefused(TypeInfo(Double), TValue.From<Double>(NaN), 'Double NaN');
+  AssertRefused(TypeInfo(Double), TValue.From<Double>(Infinity), 'Double +Inf');
+  AssertRefused(TypeInfo(Double), TValue.From<Double>(NegInfinity), 'Double -Inf');
+  AssertRefused(TypeInfo(Single), TValue.From<Single>(NaN), 'Single NaN');
+  AssertRefused(TypeInfo(TDateTime), TValue.From<TDateTime>(NaN), 'TDateTime NaN');
+
+  { Finite values of the same types must be unaffected, or the guard is too wide. }
+  Assert.IsFalse(CaptureJson(TypeInfo(Double), TValue.From<Double>(1.5)).IsEmpty, 'a finite Double must still encode');
+  Assert.IsFalse(CaptureJson(TypeInfo(Single), TValue.From<Single>(1.5)).IsEmpty, 'a finite Single must still encode');
+end;
+
+procedure TNullableRttiTests.JsonFloatDecodeRangeChecksAndRejectsNonFinite;
+var
+  LNum: TJSONNumber;
+  LStr: TJSONString;
+begin
+  { 1e39 exceeds Single but not Double, so the old code parsed it happily and left the
+    narrowing to the caller's unbox: EOverflow leaked on 10.4/11, and 12/13 stored +Inf,
+    a value the wire never contained. }
+  LNum := TJSONNumber.Create('1e39');
+  try
+    Assert.IsTrue(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.FromJSON<Single>(LNum);
+      end).Contains('Single'), 'FromJSON<Single> must reject an out-of-range float by name');
+
+    Assert.IsTrue(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Single), LNum);
+      end).Contains('Single'), 'the runtime JSONToValue path must reject it too');
+
+    // The same token is perfectly valid for a Double, and must still decode.
+    Assert.AreEqual(Extended(1e39), Extended(TNullableRtti.JSONToValue(TypeInfo(Double), LNum).AsExtended), Extended(1e24),
+      'a Double must still accept 1e39');
+  finally
+    LNum.Free;
+  end;
+
+  // Just inside Single's range must still work, or the bound is wrong.
+  LNum := TJSONNumber.Create('3.4e38');
+  try
+    Assert.IsTrue(TNullableRtti.FromJSON<Single>(LNum).HasValue, 'an in-range Single must still decode');
+  finally
+    LNum.Free;
+  end;
+
+  { A non-finite value can only reach the decoder as a quoted string (the #7 tolerance) or
+    via overflow. Refused for the same reason the encoder refuses to emit one. }
+  LStr := TJSONString.Create('NaN');
+  try
+    Assert.IsTrue(CaptureConversionError(
+      procedure
+      begin
+        TNullableRtti.JSONToValue(TypeInfo(Double), LStr);
+      end).Contains('Double'), 'a non-finite quoted value must be rejected');
+  finally
+    LStr.Free;
+  end;
+end;
+
+procedure TNullableRttiTests.JsonDoubleEmitsExactText;
+var
+  LJustAboveOne, LOne: Double;
+  LExt, LExtBack: Extended;
+  LExtText: string;
+{$IF CompilerVersion > 34.0}
+  { Both live only in the round-trip block below, which 10.4 Sydney excludes -- declared
+    inside the same conditional so that build does not get an unused-variable hint. }
+  LRoundTripped: Double;
+  LNum: TJSONNumber;
+{$IFEND}
+begin
+  { The defect: TJSONNumber.Create(Double) rendered fewer significant digits than the type
+    carries, so the Double immediately above 1 came out as "1" and the value was gone.
+    Asserting the emitted TEXT rather than a round trip, because the text is what this
+    ticket is responsible for -- see the round-trip note below. }
+  LJustAboveOne := 1.0000000000000002;
+  LOne := 1.0;
+  { Compared BITWISE. DUnitX's AreNotEqual for Double applies a tolerance, so it reported
+    these two as equal and the guard passed vacuously -- measured, not assumed. The whole
+    point of this test is a one-ulp difference, which no tolerance-based compare can see. }
+  Assert.IsTrue(PUInt64(@LJustAboveOne)^ <> PUInt64(@LOne)^,
+    'the operand must really differ from 1.0 bitwise, or this test proves nothing');
+  Assert.AreEqual('1.0000000000000002', CaptureJson(TypeInfo(Double), TValue.From<Double>(LJustAboveOne)),
+    'the Double above 1.0 must emit all the digits it needs');
+
+  { Shortest-sufficient, not always-maximum: ordinary values must stay readable rather
+    than becoming 0.10000000000000001. }
+  Assert.AreEqual('0.1', CaptureJson(TypeInfo(Double), TValue.From<Double>(0.1)), '0.1 must stay 0.1');
+  Assert.AreEqual('1', CaptureJson(TypeInfo(Double), TValue.From<Double>(1.0)), '1.0 must stay 1');
+  Assert.AreEqual('-2.5', CaptureJson(TypeInfo(Double), TValue.From<Double>(-2.5)), '-2.5 must stay -2.5');
+
+  { Extended is encoded at DOUBLE precision by documented decision, not exactly -- the RTL
+    formatter cannot render more, so promising otherwise would mean silently emitting "1"
+    for a value that is not 1. Asserted at that precision, which is the actual contract.
+    Pinned here so the limit is deliberate rather than rediscovered as a bug. }
+  LExt := 1.0;
+  LExt := LExt + 1e-18;
+  LExtText := CaptureJson(TypeInfo(Extended), TValue.From<Extended>(LExt));
+  Assert.IsTrue(TryStrToFloat(LExtText, LExtBack, TFormatSettings.Invariant),
+    'an Extended must emit parseable text; got: ' + LExtText);
+  Assert.IsTrue(Double(LExtBack) = Double(LExt),
+    'an Extended must round-trip to Double precision, which is what is promised');
+
+{$IF CompilerVersion > 34.0}
+  { End-to-end exactness, which needs a sound DECODER as well as this encoder. Excluded on
+    10.4 Sydney only: there TJSONNumber.Value normalises the token back to "1" regardless
+    of what was emitted, which is issue #25 and not this one -- verified by reading the
+    same node through .ToJSON, which returns the full text. Once #25 lands this guard
+    should come off. }
+  LNum := TJSONNumber.Create('1.0000000000000002');
+  try
+    LRoundTripped := TNullableRtti.FromJSON<Double>(LNum).Value;
+  finally
+    LNum.Free;  // FromJSON does not take ownership (I-10)
+  end;
+  Assert.IsTrue(PUInt64(@LJustAboveOne)^ = PUInt64(@LRoundTripped)^,
+    'the Double above 1.0 must survive the round trip bit-for-bit');
+{$IFEND}
 end;
 
 initialization

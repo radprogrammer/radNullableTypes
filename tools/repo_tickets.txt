@@ -1533,6 +1533,7 @@ Acceptance criteria:
 ---
 Title: Floating-point JSON emits non-finite tokens, leaks EOverflow on 10.4/11, and loses Double precision
 Issue: #30
+Status: closed
 Labels: bug
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced. Three

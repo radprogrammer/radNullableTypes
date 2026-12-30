@@ -126,6 +126,8 @@ type
     class function BooleanOf(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): Boolean; static;
     class function ScalarText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function BooleanOrdinal(ATypeInfo: PTypeInfo; AValue: Boolean): Int64; static;
+    class function FloatTypeOf(ATypeInfo: PTypeInfo): TFloatType; static;
+    class function FloatToJSONText(const AValue: Extended; AFloatType: TFloatType): string; static;
   public
     /// <summary>
     ///   Describes a type, returning a record whose IsNullable is False when
@@ -274,7 +276,9 @@ type
 implementation
 uses
   System.SysUtils,
-  System.DateUtils;
+  System.DateUtils,
+  { IsNan / IsInfinite / MaxSingle for the float encode and decode guards (#30). }
+  System.Math;
 
 { TNullableTypeInfo }
 
@@ -793,6 +797,8 @@ end;
 { Scalar JSON mapping }
 
 class function TNullableRtti.ValueToJSON(ATypeInfo: PTypeInfo; const AValue: TValue): TJSONValue;
+var
+  LFloatType: TFloatType;
 begin
   if ATypeInfo = nil then
     raise ENullableConversion.Create('Cannot encode a value with no type information');
@@ -819,19 +825,33 @@ begin
           Result := TJSONNumber.Create(AValue.AsInt64);
 
       tkFloat:
-        if ATypeInfo = System.TypeInfo(TDateTime) then
-          Result := TJSONString.Create(DateToISO8601(AValue.AsExtended, FDateTimesAreUTC))
-        else if ATypeInfo = System.TypeInfo(TDate) then
-          Result := TJSONString.Create(FormatDateTime('yyyy"-"mm"-"dd', AValue.AsExtended))
-        else if ATypeInfo = System.TypeInfo(TTime) then
-          Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
-        else if ATypeInfo = System.TypeInfo(Currency) then
-          { Currency is a fixed-point 4-decimal scaled Int64. TJSONNumber has no
+        begin
+          { RFC 8259 section 6 defines no NaN or infinity literal, so a non-finite value
+          cannot be encoded as JSON at all -- these previously emitted the bare tokens
+          NAN and INF, which no conforming parser will read back (#30). Checked once for
+          the whole branch so the date/time formats are covered too. ftCurr and ftComp are
+          fixed-point and cannot be non-finite, so they are skipped. }
+          LFloatType := FloatTypeOf(ATypeInfo);
+          if (LFloatType in [ftSingle, ftDouble, ftExtended]) and
+            (IsNan(AValue.AsExtended) or IsInfinite(AValue.AsExtended)) then
+            raise ENullableConversion.CreateFmt('Cannot encode a non-finite %s as JSON; RFC 8259 has no NaN or infinity literal', [TypeNameOf(ATypeInfo)]);
+
+          if ATypeInfo = System.TypeInfo(TDateTime) then
+            Result := TJSONString.Create(DateToISO8601(AValue.AsExtended, FDateTimesAreUTC))
+          else if ATypeInfo = System.TypeInfo(TDate) then
+            Result := TJSONString.Create(FormatDateTime('yyyy"-"mm"-"dd', AValue.AsExtended))
+          else if ATypeInfo = System.TypeInfo(TTime) then
+            Result := TJSONString.Create(FormatDateTime('hh":"nn":"ss"."zzz', AValue.AsExtended))
+          else if ATypeInfo = System.TypeInfo(Currency) then
+            { Currency is a fixed-point 4-decimal scaled Int64. TJSONNumber has no
           Currency constructor, so AsCurrency would bind to the Double overload
           and lose the exact decimal value. Emit its exact text instead. }
-          Result := TJSONNumber.Create(CurrToStr(AValue.AsCurrency, TFormatSettings.Invariant))
-        else
-          Result := TJSONNumber.Create(AValue.AsExtended);
+            Result := TJSONNumber.Create(CurrToStr(AValue.AsCurrency, TFormatSettings.Invariant))
+          else
+            { Exact text rather than the Double overload, for the same reason Currency above
+            emits its own text: the constructor renders fewer digits than the type holds. }
+            Result := TJSONNumber.Create(FloatToJSONText(AValue.AsExtended, LFloatType));
+        end;
 
       tkEnumeration:
         if IsBooleanType(ATypeInfo) then
@@ -854,11 +874,14 @@ begin
       raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
     end;
   except
-    { EInvalidCast only: it is the one foreign class this path can actually produce.
-      Every encoder reached below (FormatDateTime, CurrToStr, DateToISO8601,
-      GetEnumName) is lenient and does not raise on out-of-range input -- verified by
-      probe -- so an EConvertError arm here would be untestable. A future encode
-      branch that introduces a raising converter must guard it or widen this. }
+    { EInvalidCast only, and that is still correct -- but the reason has changed, so read
+      this before adding an arm. The tkFloat branch now RAISES deliberately, for a
+      non-finite value (#30), and it raises ENullableConversion directly: the contract
+      class, which this handler must not catch and re-wrap. Everything else reached below
+      (FormatDateTime, CurrToStr, DateToISO8601, GetEnumName, FloatToStrF on a value
+      already known to be finite) is lenient and does not raise, so there is still no
+      EConvertError arm to test. A future branch introducing a FOREIGN raising converter
+      must widen this; one that raises ENullableConversion itself needs nothing. }
     on E: EInvalidCast do
       raise ENullableConversion.CreateFmt('Cannot encode a %s as %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
   end;
@@ -956,6 +979,61 @@ begin
       rather than left to fall through, so a fifth Boolean type added to IsBooleanType
       without updating this function fails loudly instead of silently decoding as 1. }
     raise ENullableConversion.CreateFmt('No Boolean representation known for %s', [TypeNameOf(ATypeInfo)]);
+end;
+
+class function TNullableRtti.FloatTypeOf(ATypeInfo: PTypeInfo): TFloatType;
+begin
+  { Only meaningful for tkFloat; every caller is already inside that branch. ftCurr and
+    ftComp come back for the fixed-point types, which is how the non-finite and
+    round-trip handling below skips them -- they have no NaN and no binary rounding. }
+  Result := GetTypeData(ATypeInfo)^.FloatType;
+end;
+
+class function TNullableRtti.FloatToJSONText(const AValue: Extended; AFloatType: TFloatType): string;
+var
+  LLow, LHigh, I: Integer;
+  LBack: Extended;
+  LRoundTrips: Boolean;
+begin
+  { SHORTEST text that parses back to the same value. TJSONNumber.Create(Double) rendered
+    fewer significant digits than the type carries, so the Double immediately above 1 came
+    out as "1" and the value was lost (#30).
+
+    Walking up from the shortest sufficient width rather than always emitting the maximum
+    is what keeps ordinary values readable: 0.1 stays "0.1" instead of becoming
+    "0.10000000000000001", while 1.0000000000000002 gets the 17 digits it actually needs.
+    The upper bounds are the standard round-trip widths: 9 for Single, 17 for Double.
+
+    EXTENDED IS DELIBERATELY FORMATTED AT DOUBLE PRECISION, which is a real limit rather
+    than an oversight. FloatToStrF cannot render more -- measured on 13 Florence Win32,
+    where an 80-bit value of 1 + 1e-18 comes back as the text "1" at EVERY width from 15
+    to 21 -- so a wider arm would promise an exactness the RTL cannot deliver and would
+    silently emit "1" for a value that is not 1. Double precision is also what JSON
+    interoperability assumes in practice (RFC 8259 section 6 names IEEE 754 binary64), so
+    a consumer reading these numbers would not preserve the extra bits anyway. }
+  case AFloatType of
+    ftSingle: begin LLow := 7;  LHigh := 9;  end;
+  else
+    { ftDouble, its date/time aliases, and ftExtended -- see above. }
+    begin LLow := 15; LHigh := 17; end;
+  end;
+
+  for I := LLow to LHigh do
+  begin
+    Result := FloatToStrF(AValue, ffGeneral, I, 0, TFormatSettings.Invariant);
+    if not TryStrToFloat(Result, LBack, TFormatSettings.Invariant) then
+      Continue;
+    case AFloatType of
+      ftSingle: LRoundTrips := Single(LBack) = Single(AValue);
+    else
+      { Compared AS Double, including for Extended -- that is the precision being
+        promised, so comparing at a width the formatter cannot reach would never
+        terminate the loop. }
+      LRoundTrips := Double(LBack) = Double(AValue);
+    end;
+    if LRoundTrips then
+      Exit;
+  end;
 end;
 
 class function TNullableRtti.JSONToValue(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): TValue;
@@ -1063,7 +1141,25 @@ begin
         LText := NumericText(ATypeInfo, AJSON);
         if not TryStrToFloat(LText, LDbl, TFormatSettings.Invariant) then
           raise ENullableConversion.CreateFmt('"%s" is not a valid number for %s', [LText, TypeNameOf(ATypeInfo)]);
-        Result := TValue.From<Double>(LDbl);
+
+        { Reject HERE rather than leaving the narrowing to the caller's unbox. Before this,
+          1e39 into a Single leaked EOverflow on 10.4 and 11 and silently became +Inf on 12
+          and 13 -- a value the wire never contained (#30). Non-finite input is refused for
+          the same reason the encoder refuses to emit it: JSON has no literal for it, so it
+          can only have arrived through the quoted-numeric tolerance or an overflow. }
+        if IsNan(LDbl) or IsInfinite(LDbl) then
+          raise ENullableConversion.CreateFmt('"%s" is not a finite number for %s', [LText, TypeNameOf(ATypeInfo)]);
+
+        if FloatTypeOf(ATypeInfo) = ftSingle then
+        begin
+          if Abs(LDbl) > MaxSingle then
+            raise ENullableConversion.CreateFmt('"%s" is out of range for %s', [LText, TypeNameOf(ATypeInfo)]);
+          { Returned AS the target type, so the caller's TryAsType / TryCast is exact
+            rather than a second narrowing that could overflow again. }
+          Result := TValue.From<Single>(LDbl);
+        end
+        else
+          Result := TValue.From<Double>(LDbl);
       end;
 
     tkEnumeration:
