@@ -241,6 +241,14 @@ begin
                                    EncodeDateTime(2026, 6, 7, 8, 9, 10, 0));
   TNullableContract<TGUID>.Run(StringToGUID('{11111111-1111-1111-1111-111111111111}'),
                                StringToGUID('{22222222-2222-2222-2222-222222222222}'));
+
+  { The extended Booleans (#42). Like Boolean above they sample True so the value differs
+    from Default(T). Their comparison runs through the I-5 addendum normalisation rather
+    than straight to TEqualityComparer, so walking the full contract here is what proves
+    that path holds for every member and not just the ones #41 asserted directly. }
+  TNullableContract<ByteBool>.Run(True, False);
+  TNullableContract<WordBool>.Run(True, False);
+  TNullableContract<LongBool>.Run(True, False);
 end;
 
 procedure TAliasCoverageTests.EveryTriStateAliasHonoursTheContract;
@@ -256,6 +264,9 @@ begin
   TTriStateContract<TTime>.Run(EncodeTime(1, 2, 3, 0));
   TTriStateContract<TDateTime>.Run(EncodeDateTime(2026, 1, 2, 3, 4, 5, 0));
   TTriStateContract<TGUID>.Run(StringToGUID('{11111111-1111-1111-1111-111111111111}'));
+  TTriStateContract<ByteBool>.Run(True);
+  TTriStateContract<WordBool>.Run(True);
+  TTriStateContract<LongBool>.Run(True);
 end;
 
 procedure TAliasCoverageTests.AliasesDenoteTheExercisedInstantiations;
@@ -274,6 +285,9 @@ begin
   Assert.IsTrue(TypeInfo(TNullableTime)     = TypeInfo(TNullable<TTime>),     'TNullableTime');
   Assert.IsTrue(TypeInfo(TNullableDateTime) = TypeInfo(TNullable<TDateTime>), 'TNullableDateTime');
   Assert.IsTrue(TypeInfo(TNullableGuid)     = TypeInfo(TNullable<TGUID>),     'TNullableGuid');
+  Assert.IsTrue(TypeInfo(TNullableByteBool) = TypeInfo(TNullable<ByteBool>),  'TNullableByteBool');
+  Assert.IsTrue(TypeInfo(TNullableWordBool) = TypeInfo(TNullable<WordBool>),  'TNullableWordBool');
+  Assert.IsTrue(TypeInfo(TNullableLongBool) = TypeInfo(TNullable<LongBool>),  'TNullableLongBool');
 
   Assert.IsTrue(TypeInfo(TTriStateString)   = TypeInfo(TTriState<string>),    'TTriStateString');
   Assert.IsTrue(TypeInfo(TTriStateBoolean)  = TypeInfo(TTriState<Boolean>),   'TTriStateBoolean');
@@ -286,6 +300,9 @@ begin
   Assert.IsTrue(TypeInfo(TTriStateTime)     = TypeInfo(TTriState<TTime>),     'TTriStateTime');
   Assert.IsTrue(TypeInfo(TTriStateDateTime) = TypeInfo(TTriState<TDateTime>), 'TTriStateDateTime');
   Assert.IsTrue(TypeInfo(TTriStateGuid)     = TypeInfo(TTriState<TGUID>),     'TTriStateGuid');
+  Assert.IsTrue(TypeInfo(TTriStateByteBool) = TypeInfo(TTriState<ByteBool>),  'TTriStateByteBool');
+  Assert.IsTrue(TypeInfo(TTriStateWordBool) = TypeInfo(TTriState<WordBool>),  'TTriStateWordBool');
+  Assert.IsTrue(TypeInfo(TTriStateLongBool) = TypeInfo(TTriState<LongBool>),  'TTriStateLongBool');
 end;
 
 procedure TAliasCoverageTests.OneBytePayloadsHonourTheContract;

@@ -170,7 +170,14 @@ Shorthand aliases are declared for the common instantiations (a named type can b
 easier to register with a serializer than an open generic):
 `TNullableString`, `TNullableBoolean`, `TNullableInteger`, `TNullableInt64`,
 `TNullableSingle`, `TNullableDouble`, `TNullableCurrency`, `TNullableDate`,
-`TNullableTime`, `TNullableDateTime`, `TNullableGuid`.
+`TNullableTime`, `TNullableDateTime`, `TNullableGuid`, plus the extended Boolean types
+`TNullableByteBool`, `TNullableWordBool` and `TNullableLongBool`.
+
+Those last three compare the way the bare value does: `ByteBool`, `WordBool` and
+`LongBool` treat **any** non-zero value as true, and the nullable honours that in
+equality, ordering and hashing -- so a `BOOL` of `1` from a Windows API equals a `True`
+built by the compiler, which is all-bits-set. Plain `Boolean` is deliberately not
+normalised this way, because its declared range is `0..1`.
 
 ## TTriState&lt;T&gt;
 
@@ -220,7 +227,8 @@ end;
 `TTriState` is deliberately **not** the default -- most fields only need
 omit-or-value, which two-state `TNullable<T>` handles. Utilize `TTriState<T>`
 when the API genuinely distinguishes `absent` from `null`. NOTE: the same alias set
-exists (`TTriStateString`, `TTriStateInteger`, ...).
+exists and is kept in step with the nullable one (`TTriStateString`,
+`TTriStateInteger`, ... through to `TTriStateLongBool`).
 
 ## Serialization (radNullable.Rtti)
 

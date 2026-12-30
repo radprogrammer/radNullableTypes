@@ -330,6 +330,24 @@ type
   TNullableDateTime = TNullable<TDateTime>;
   TNullableGuid     = TNullable<TGUID>;
 
+  { The extended Boolean types. DECISION (#42): these are declared because they are
+    already supported surface, not to flatter a coverage number. radNullable.Rtti's
+    IsBooleanType has always named all four Boolean types; #31 fixed their JSON round
+    trip and #41 fixed their equality, ordering and hashing, so they now behave
+    correctly end to end -- and the alias block's own rationale, that a named type is
+    easier to register with a serializer than an open generic, applies to them exactly
+    as it does to the eleven above.
+
+    It also fixes a reporting gap, which is how the question surfaced. Delphi attributes
+    each closed generic to the unit that forced its generation, so before these aliases
+    existed the only instantiations of TNullable<LongBool> were the ones in the test
+    units -- which the coverage config filters out -- leaving the #41 normalisation path
+    reading as 0 hits while being fully tested. Declaring the alias is what pulls the
+    instantiation into this unit, exactly as it did for the other eleven (#18). }
+  TNullableByteBool = TNullable<ByteBool>;
+  TNullableWordBool = TNullable<WordBool>;
+  TNullableLongBool = TNullable<LongBool>;
+
   { Tri-state aliases, mirroring the nullable set. A named type is far easier to
     register with a serializer than an open generic instantiation. }
   TTriStateString   = TTriState<string>;
@@ -344,13 +362,32 @@ type
   TTriStateDateTime = TTriState<TDateTime>;
   TTriStateGuid     = TTriState<TGUID>;
 
+  { Mirrored for the extended Booleans too (#42). "Mirroring the nullable set" above is a
+    claim the code has to keep true: growing the nullable block without these would have
+    made that comment false, and TTriState<LongBool> is no less valid than
+    TTriState<Boolean> on a PATCH surface. }
+  TTriStateByteBool = TTriState<ByteBool>;
+  TTriStateWordBool = TTriState<WordBool>;
+  TTriStateLongBool = TTriState<LongBool>;
+
 { Named equality-comparer accessors, mirroring the scalar alias set. Each returns the
   shared, cached IEqualityComparer for its TNullable<...> -- pass one straight to a
   TDictionary / hash-set that keys on a nullable (invariant I-8) instead of writing
   TNullableComparer<...>.Create at the call site:
     Dict := TDictionary<TNullableString, Integer>.Create(NullableStringComparer);
   Ordering comparers (for sorted collections) are reached generically via
-  TNullableComparer<T>.DefaultOrdering. }
+  TNullableComparer<T>.DefaultOrdering.
+
+  DECISION (#42): this set deliberately does NOT grow with the extended Boolean aliases
+  added above -- there is no NullableByteBoolComparer and friends. The two sets look
+  parallel but exist for different reasons, so they need not stay one-to-one. An alias
+  is about NAMEABILITY: a serializer needs a named type to register. An accessor is pure
+  call-site ergonomics, and #15 scoped this set to demonstrated need and said explicitly
+  not to add to it speculatively. No consumer keys a dictionary on a nullable LongBool,
+  and the capability is already there generically via
+  TNullableComparer<LongBool>.DefaultEquality, which is what the alias contract walk
+  uses. Revisit if a consumer asks; adding three more public functions on the strength
+  of symmetry alone is what #15 warned against. }
 function NullableStringComparer: IEqualityComparer<TNullableString>;
 function NullableBooleanComparer: IEqualityComparer<TNullableBoolean>;
 function NullableIntegerComparer: IEqualityComparer<TNullableInteger>;

@@ -2337,6 +2337,7 @@ Acceptance criteria:
 ---
 Title: Decide whether ByteBool / WordBool / LongBool get declared aliases and join the alias contract walk
 Issue: #42
+Status: closed
 Labels: enhancement, design, test
 Body:
 Surfaced while completing #41. Not a defect -- a scope decision about how first-class the
