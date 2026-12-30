@@ -77,6 +77,13 @@ type
     [Test] procedure BoolFamilyComparesAnyNonZeroAsTrue;
     [Test] procedure BoolFamilyNormalisationLeavesOtherTypesAlone;
 
+    { NaN addendum on I-5 (#33). The RTL comparers are not NaN-safe and are not
+      consistently unsafe either: on 10.4/11 hashing a NaN raised EInvalidOp and sorting
+      a list containing one raised EAccessViolation, while on 12/13 Compare reported NaN
+      equal to every number. NaN now has defined equality, hashing and ordering. }
+    [Test] procedure NanIsDefinedForEqualityOrderingAndHashing;
+    [Test] procedure NanHandlingLeavesOtherTypesAlone;
+
     // Named aliases smoke
     [Test] procedure NamedAliasBehavesAsNullable;
   end;
@@ -85,6 +92,7 @@ implementation
 
 uses
   System.SysUtils,
+  System.Math,
   System.Generics.Collections,
   radNullable;
 
@@ -529,6 +537,144 @@ begin
   Assert.AreEqual(LS1.GetHashCode, LS2.GetHashCode, 'equal strings must hash equal');
   LS2 := 'beta';
   Assert.IsFalse(LS1.Equals(LS2), 'string inequality must be unaffected');
+end;
+
+{ Builds a second, DIFFERENT NaN bit pattern -- a quiet NaN carrying payload 1 -- so
+  "all NaNs hash alike" is actually tested rather than restated. Written through a
+  typed pointer at runtime: NaN has many representations, and comparing one constant
+  against itself would prove nothing about the others. }
+function OtherNan: Double;
+var
+  LBits: UInt64;
+begin
+  LBits := UInt64($7FF8000000000001);
+  Move(LBits, Result, SizeOf(Double));
+end;
+
+procedure TNullableCoreTests.NanIsDefinedForEqualityOrderingAndHashing;
+var
+  LNanA, LNanB, LNum: Double;
+  A, B, LV, LNull: TNullable<Double>;
+  LSingleA, LSingleB: Single;
+  LDtA, LDtB: TDateTime;
+  LExtA, LExtB: Extended;
+  LDict: TDictionary<TNullable<Double>, Integer>;
+  LList: TList<TNullable<Double>>;
+begin
+  LNanA := NaN;
+  LNanB := OtherNan;
+  LNum := 1.0;
+  Assert.IsTrue(IsNan(LNanA) and IsNan(LNanB), 'both operands must really be NaN');
+  Assert.AreNotEqual(PUInt64(@LNanA)^, PUInt64(@LNanB)^, 'the two NaNs must differ bitwise, or this test is vacuous');
+
+  A := LNanA;
+  B := LNanB;
+  LV := LNum;
+  LNull := NullValue;
+
+  // Equality: NaN equals NaN -- including a different representation of it.
+  Assert.IsTrue(A.Equals(B), 'two NaNs must be Equals (I-5 NaN addendum)');
+  Assert.IsTrue(A.Equals(LNanB), 'the Equals(T) overload must agree');
+  Assert.IsTrue(A = B, 'the equality operator must agree');
+  Assert.IsFalse(A.Equals(LV), 'NaN must not equal a number');
+  Assert.IsFalse(LV.Equals(A), 'a number must not equal NaN');
+
+  // Hashing: consistent with that equality, which is what makes keying work.
+  Assert.AreEqual(A.GetHashCode, B.GetHashCode, 'all NaNs must hash alike');
+
+  // Ordering: null < NaN < every number, and two NaNs compare equal.
+  Assert.AreEqual(0, A.CompareTo(B), 'two NaNs must compare equal');
+  Assert.IsTrue(A.CompareTo(LV) < 0, 'NaN must sort below a number');
+  Assert.IsTrue(LV.CompareTo(A) > 0, 'a number must sort above NaN');
+  Assert.IsTrue(LNull.CompareTo(A) < 0, 'null must still sort below NaN');
+  Assert.IsTrue(A.CompareTo(LNull) > 0, 'NaN must sort above null');
+  Assert.IsFalse(A.Equals(LNull), 'NaN must not equal null');
+
+  { The dictionary case the ticket was filed for. On 10.4/11 this raised EInvalidOp from
+    inside ContainsKey; on 12/13 it silently missed. Looked up with the OTHER NaN pattern
+    so it exercises equality rather than bit identity. }
+  LDict := TDictionary<TNullable<Double>, Integer>.Create(NullableDoubleComparer);
+  try
+    LDict.Add(A, 1);
+    Assert.IsTrue(LDict.ContainsKey(B), 'a NaN key must be found again');
+  finally
+    LDict.Free;
+  end;
+
+  { Sorting raised EAccessViolation on 10.4/11. Assert the resulting ORDER, not just that
+    it did not raise -- on 12/13 it never raised, it just produced nonsense. }
+  LList := TList<TNullable<Double>>.Create(TNullableComparer<Double>.DefaultOrdering);
+  try
+    LList.Add(LV);
+    LList.Add(A);
+    LList.Add(LNull);
+    LList.Sort;
+    Assert.IsTrue(LList[0].IsNull, 'null must sort first');
+    Assert.IsTrue(LList[1].HasValue and IsNan(LList[1].Value), 'NaN must sort second');
+    Assert.IsTrue(LList[2].HasValue and (LList[2].Value = 1.0), 'the number must sort last');
+  finally
+    LList.Free;
+  end;
+
+  // Single is a separate instantiation, so prove it rather than assume it.
+  LSingleA := NaN;
+  LSingleB := NaN;
+  Assert.IsTrue(TNullable<Single>.Create(LSingleA).Equals(TNullable<Single>.Create(LSingleB)),
+    'Single NaN must behave the same way');
+
+  { A float ALIAS, which is what proves the detection is keyed on the float KIND rather
+    than a hardcoded list of Single/Double/Extended. TDateTime is ftDouble. }
+  LDtA := NaN;
+  LDtB := NaN;
+  Assert.IsTrue(TNullable<TDateTime>.Create(LDtA).Equals(TNullable<TDateTime>.Create(LDtB)),
+    'a float alias such as TDateTime must be covered too');
+
+  { Extended earns its own assertion: resolving the Extended overload of IsNan inside a
+    generic method is what raised the compiler internal error this fix had to work around,
+    so the path is worth exercising rather than assuming. Note it only reaches the
+    ftExtended arm on Win32 -- on Win64 Extended IS Double, so that arm reads as uncovered
+    in the Win64-only coverage run. }
+  LExtA := NaN;
+  LExtB := NaN;
+  Assert.IsTrue(TNullable<Extended>.Create(LExtA).Equals(TNullable<Extended>.Create(LExtB)),
+    'Extended NaN must behave the same way');
+
+  { The non-float guard, asserted directly. TFloatSupport is internal but interface-
+    declared (the compiler forced it there), and the guard is otherwise unreachable
+    because every caller short-circuits on IsNanCapable first -- so without this the
+    branch is dead code that nothing proves correct. }
+  Assert.IsFalse(TFloatSupport.IsNanAt(@LNanA, 0), 'a kind of 0 means "cannot be NaN"');
+  Assert.IsFalse(TFloatSupport.IsNanAt(@LNanA, -1), 'a negative kind means "not a float"');
+end;
+
+procedure TNullableCoreTests.NanHandlingLeavesOtherTypesAlone;
+var
+  D1, D2: TNullable<Double>;
+  C1, C2: TNullable<Currency>;
+  I1, I2: TNullable<Integer>;
+begin
+  // Ordinary floats must be untouched: the NaN branch only fires for an actual NaN.
+  D1 := 1.5;
+  D2 := 1.5;
+  Assert.IsTrue(D1.Equals(D2), 'equal Doubles must still be Equals');
+  Assert.AreEqual(D1.GetHashCode, D2.GetHashCode, 'equal Doubles must still hash equal');
+  D2 := 2.5;
+  Assert.IsFalse(D1.Equals(D2), 'unequal Doubles must still differ');
+  Assert.IsTrue(D1.CompareTo(D2) < 0, 'Double ordering must be unchanged');
+
+  { Currency is tkFloat but FIXED-POINT -- ftCurr -- so it has no NaN and must keep
+    delegating straight to the RTL comparers. }
+  C1 := 1.25;
+  C2 := 1.25;
+  Assert.IsTrue(C1.Equals(C2), 'equal Currency values must still be Equals');
+  Assert.AreEqual(C1.GetHashCode, C2.GetHashCode, 'equal Currency values must still hash equal');
+  C2 := 2.50;
+  Assert.IsTrue(C1.CompareTo(C2) < 0, 'Currency ordering must be unchanged');
+
+  I1 := 5;
+  I2 := 6;
+  Assert.IsTrue(I1.CompareTo(I2) < 0, 'a non-float type must be unaffected');
+  Assert.IsFalse(I1.Equals(I2), 'a non-float type must be unaffected');
 end;
 
 initialization

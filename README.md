@@ -106,6 +106,14 @@ is null. So `B < A` with a null `B` is `true` here and `false` in C#. This libra
 `Nullable.Compare` deliberately, because a type that cannot order its own null values is
 useless as a sort key.
 
+**NaN** is defined rather than inherited. For `Single`, `Double`, `Extended` and aliases
+of them, a NaN equals a NaN, all NaNs hash alike, and NaN is the lowest value -- ordered
+below every number and above only null. This follows .NET, where `Double.Equals` reports
+two NaNs equal while `==` does not, and for the same reason: a nullable that cannot find
+its own NaN key, or that crashes when sorting a list containing one, is not usable in the
+collections this type exists to serve. `Currency` is fixed-point and has no NaN, so it is
+unaffected.
+
 ```pascal
 var
   A, B: TNullable<Integer>;

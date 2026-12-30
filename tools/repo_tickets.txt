@@ -1703,6 +1703,7 @@ Acceptance criteria:
 ---
 Title: Define NaN behaviour for nullable equality, hashing and ordering, or bound the key guarantee
 Issue: #33
+Status: closed
 Labels: bug, design, docs
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced. Adding a

@@ -61,6 +61,24 @@ type
   // Without this a TNullable<T> serializes as an empty object.
 {$RTTI EXPLICIT FIELDS([vcPrivate, vcProtected, vcPublic])}
 
+  /// <summary>
+  ///   INTERNAL -- not part of the supported surface. It sits in the interface section
+  ///   under protest, for two compiler reasons measured rather than guessed:
+  ///   a generic type declared in the interface may not reference an implementation-local
+  ///   symbol (E2506), and resolving the Single / Double / Extended overloads of
+  ///   System.Math.IsNan from inside a generic method raises a compiler internal error
+  ///   (F2084 C2262, on 13 Florence, against the Extended arm). Keeping the float work
+  ///   in a non-generic routine is what avoids both. See the NaN addendum on I-5.
+  /// </summary>
+  TFloatSupport = record
+  public
+    /// <summary>
+    ///   True when the AFloatKind-wide float at APtr is a NaN. AFloatKind is
+    ///   Ord(TFloatType) + 1, or &lt;= 0 for a type that cannot be NaN.
+    /// </summary>
+    class function IsNanAt(APtr: Pointer; AFloatKind: Integer): Boolean; static;
+  end;
+
   TNullable<T> = record
   private
     FValue: T;
@@ -113,6 +131,14 @@ type
     class var FBoolFamily: Integer;
     class function IsBoolFamily: Boolean; static;
     class function BoolIsTrue(const AValue: T): Boolean; static;
+
+    { NaN handling -- see the second I-5 addendum. Cached per closed instantiation like
+      FBoolFamily: 0 = not yet determined, otherwise Ord(FloatType) + 1 for a NaN-capable
+      float and -1 for everything else. Storing the float KIND rather than a plain flag
+      lets ValueIsNan pick the right width without re-reading the RTTI each call. }
+    class var FFloatKind: Integer;
+    class function IsNanCapable: Boolean; static;
+    class function ValueIsNan(const AValue: T): Boolean; static;
   public
     /// <summary>
     ///   Guarantees that a newly declared TNullable<T> reads as null. Without
@@ -409,7 +435,29 @@ var
 
 implementation
 uses
-  System.TypInfo;
+  System.TypInfo,
+  { Only for IsNan, and only in the implementation section. System.Math is a leaf RTL unit
+    with no Rtti / Variants / JSON pull-through, so the dependency-light contract that the
+    radNullable / radNullable.Rtti split exists to protect is unaffected. }
+  System.Math;
+
+
+{ TFloatSupport }
+
+class function TFloatSupport.IsNanAt(APtr: Pointer; AFloatKind: Integer): Boolean;
+begin
+  { AFloatKind is Ord(TFloatType) + 1, or <= 0 for a T that cannot be NaN. Compared as an
+    integer rather than cast back to TFloatType: a non-float T would make that an
+    out-of-range cast, and the test project builds with range checking on. }
+  if AFloatKind = Ord(ftSingle) + 1 then
+    Result := IsNan(PSingle(APtr)^)
+  else if AFloatKind = Ord(ftDouble) + 1 then
+    Result := IsNan(PDouble(APtr)^)
+  else if AFloatKind = Ord(ftExtended) + 1 then
+    Result := IsNan(PExtended(APtr)^)
+  else
+    Result := False;
+end;
 
 
 { TNullable<T> }
@@ -482,6 +530,36 @@ begin
   Result := False;
 end;
 
+class function TNullable<T>.IsNanCapable: Boolean;
+var
+  LInfo: PTypeInfo;
+begin
+  { Keyed on the float KIND, not on a list of type identities, so every alias of a real
+    float is covered without enumerating them -- TDateTime, TDate and TTime are all
+    ftDouble, and a consumer's own `type TPrice = type Double` would be too. Currency and
+    Comp are tkFloat as well but are fixed-point and have no NaN, so they are excluded and
+    keep delegating straight to the RTL comparers. }
+  if FFloatKind = 0 then
+  begin
+    LInfo := TypeInfo(T);
+    if (LInfo <> nil) and (LInfo^.Kind = tkFloat) and
+      (GetTypeData(LInfo)^.FloatType in [ftSingle, ftDouble, ftExtended]) then
+      FFloatKind := Ord(GetTypeData(LInfo)^.FloatType) + 1
+    else
+      FFloatKind := -1;
+  end;
+  Result := FFloatKind > 0;
+end;
+
+class function TNullable<T>.ValueIsNan(const AValue: T): Boolean;
+begin
+  { System.Math.IsNan examines the bit pattern rather than comparing, so it is safe on the
+    versions where an ordinary float comparison raises EInvalidOp -- verified on 10.4
+    Sydney and 12 Athens before this was relied on. Reading through a typed pointer at the
+    cached width avoids any implicit conversion, which would defeat the point. }
+  Result := TFloatSupport.IsNanAt(@AValue, FFloatKind);
+end;
+
 procedure TNullable<T>.Clear;
 begin
   FValue := Default(T);
@@ -539,6 +617,10 @@ begin
     Exit(True); // both null
   if IsBoolFamily then
     Exit(BoolIsTrue(FValue) = BoolIsTrue(AOther.FValue)); // I-5 addendum
+  if IsNanCapable and (ValueIsNan(FValue) or ValueIsNan(AOther.FValue)) then
+    { NaN equals NaN and nothing else -- see the NaN addendum on I-5. Checked before
+      delegating, because the RTL comparer answers False even for two NaNs. }
+    Exit(ValueIsNan(FValue) and ValueIsNan(AOther.FValue));
   Result := TEqualityComparer<T>.Default.Equals(FValue, AOther.FValue);
 end;
 
@@ -548,6 +630,8 @@ begin
     Exit(False);
   if IsBoolFamily then
     Exit(BoolIsTrue(FValue) = BoolIsTrue(AValue)); // I-5 addendum
+  if IsNanCapable and (ValueIsNan(FValue) or ValueIsNan(AValue)) then
+    Exit(ValueIsNan(FValue) and ValueIsNan(AValue)); // NaN addendum on I-5
   Result := TEqualityComparer<T>.Default.Equals(FValue, AValue);
 end;
 
@@ -561,6 +645,19 @@ begin
         { False < True, matching TComparer<Boolean>.Default, so the extended types order
           the same way the plain Boolean does. See the I-5 addendum. }
         Result := Ord(BoolIsTrue(FValue)) - Ord(BoolIsTrue(AOther.FValue))
+      else if IsNanCapable and (ValueIsNan(FValue) or ValueIsNan(AOther.FValue)) then
+      begin
+        { NaN is the lowest VALUE -- above only null, below every number -- and two NaNs
+          compare equal, so the order stays total and agrees with Equals. Intercepted
+          before the RTL comparer, which on 10.4/11 reports -1 even for NaN against itself
+          and on 12/13 reports 0 for NaN against ANY number. See the NaN addendum on I-5. }
+        if ValueIsNan(FValue) and ValueIsNan(AOther.FValue) then
+          Result := 0
+        else if ValueIsNan(FValue) then
+          Result := -1
+        else
+          Result := 1;
+      end
       else
         Result := TComparer<T>.Default.Compare(FValue, AOther.FValue);
     end
@@ -584,6 +681,12 @@ begin
       TNullable<LongBool> holding true hashes the same as a TNullable<Boolean> holding
       true instead of inventing a second hash for the same logical value. }
     Exit(TEqualityComparer<Boolean>.Default.GetHashCode(BoolIsTrue(FValue)));
+  if IsNanCapable and ValueIsNan(FValue) then
+    { One hash for every NaN, so two values Equals now calls equal also hash equal. A
+      fixed constant rather than the RTL hasher, which RAISES EInvalidOp on a NaN on 10.4
+      and 11. The value is the canonical quiet-NaN bit pattern -- chosen only because it
+      is stable, recognisable in a debugger, and not 0, which null already returns. }
+    Exit(Integer($7FC00000));
   Result := TEqualityComparer<T>.Default.GetHashCode(FValue);
 end;
 

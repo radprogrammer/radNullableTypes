@@ -179,6 +179,48 @@ Note this is a rule about the VALUE axis only; it does not touch null-vs-value, 
 a foreign representation comes from, now that the JSON decoder produces the canonical
 form (#31): a Windows `BOOL`, an FFI boundary, or mapped memory.
 
+Addendum -- NaN is defined, and this one OUTRANKS the language operator (#33):
+
+For `Single`, `Double`, `Extended` and any alias of them (`TDateTime`, `TDate`, `TTime`),
+NaN is given explicit semantics rather than inherited from the RTL:
+
+    NaN equals NaN, and equals nothing else.
+    All NaNs hash alike.
+    null < NaN < every number -- NaN is the lowest VALUE, above only null.
+
+This deliberately contradicts the addendum above. IEEE says `NaN = NaN` is False and the
+language operator agrees, so "compares the way the language compares it" would leave the
+type unusable in exactly the collections I-5 exists to serve. .NET resolves the same
+conflict the same way -- `Double.Equals` reports two NaNs equal while `==` does not --
+and for the same reason. WHERE THE TWO ADDENDA CONFLICT, THIS ONE WINS: I-5's primary
+rule is a total, reflexive order fit for keys and sorting; matching the language operator
+is a means to that end, not an end in itself.
+
+Why it exists (measured across all four supported versions, not inferred):
+The RTL comparers the nullable used to delegate to are not NaN-safe, and they are not
+consistently unsafe either -- behaviour changed between 11 and 12.
+
+    surface                          10.4 / 11            12 / 13
+    TEqualityComparer.Equals         False                False
+    TComparer.Compare(NaN, NaN)      -1                   0
+    TComparer.Compare(NaN, 1.0)      -1                   0
+    GetHashCode on a NaN             raises EInvalidOp    hashes alike
+    dictionary add then lookup       raises EInvalidOp    silent miss
+    TList.Sort with a NaN present    raises EAccessViolation   sorts
+
+Four distinct breakages of the I-5 promise, two of them hard failures on the floor
+version, and `Equals` disagreeing with `Compare` on every version. `Compare` reporting 0
+for NaN against ANY number on 12/13 is the worst of them: it makes NaN compare equal to
+everything, which silently corrupts a sort rather than failing it.
+
+What breaks if violated:
+A float nullable cannot be a dictionary key or a sort key -- the two uses I-5 is written
+to guarantee. On 10.4 and 11 that surfaces as an exception thrown from inside
+`ContainsKey` or `Sort`, which no caller expects from a lookup; on 12 and 13 it is worse,
+because a missed key and a mis-ordered list are silent. `Currency` and `Comp` are
+deliberately excluded: they are fixed-point and have no NaN, so they keep delegating
+straight to the RTL.
+
 ---
 
 ## I-6: Initialize sets only FHasValue and never touches FValue
