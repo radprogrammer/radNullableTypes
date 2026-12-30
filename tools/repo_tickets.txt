@@ -1203,6 +1203,7 @@ Acceptance criteria:
 ---
 Title: Tri-state RTTI writers leak the previous managed value on Delphi 10.4 and 11
 Issue: #24
+Status: closed
 Labels: bug, priority-high
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced in this

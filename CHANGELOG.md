@@ -3,6 +3,13 @@ Home repo: https://github.com/radprogrammer/radNullableTypes
 
 ---
 
+## v0.7.71.0
+- Fix: the tri-state RTTI writers leaked the previous managed value on Delphi 10.4 and 11. `SetTriStateUnset`, `SetTriStateNull` and `SetTriStateValue` replaced the whole nested `TNullable<T>` via `TRttiField.SetValue`, and on those versions `TValue.ExtractRawData` byte-copies a `tkMRecord` destination instead of treating it as managed -- so whatever the field held was never released. All three writers now clear or write the nested nullable **in place**, routing through the two-state `SetInstanceNull` / `SetInstanceValue`, which were always correct because they write the inner field rather than replacing a record.
+- The defect was worse than the ticket recorded. It reported one aggregate count ("1 of 4"); measured per transition, **all four** affected paths released nothing on 10.4 and 11 -- value to Null, value to Unset, value to value, and the `TriStateFromJSON` convenience path -- and every reference accumulated: five successive replacements released none of the five. The record's own `Clear` was always correct, which is what made the writers' asymmetry visible.
+- Worth knowing for anyone testing this area: the resulting STATE was correct throughout. The field read back as Null or Unset exactly as it should while the object it used to hold stayed alive, so no state assertion could see it -- only a release count. The new tests therefore count destructions, and the string case checks a `StringRefCount` rather than the stored value, because byte-copying a null nullable over the field zeroes the pointer and the value reads back empty either way.
+- These tests are invisible on 12 and 13. With the fix reverted, 10.4 fails all three while 12 passes everything, since its RTL does not have the defect -- so a suite run only on the latest toolchain would prove nothing here.
+[#24](https://github.com/radprogrammer/radNullableTypes/issues/24)
+
 ## v0.7.70.0
 - Fix: the Variant conversions now honour the I-14 error contract. `TValue.FromVariant` raises for a Variant it cannot box at all -- a variant array being the plain case -- and it raises *before* `TryAsType` is reached, so `TryFromVariant` leaked `EVariantTypeCastError` from the very call meant to make it safe. A `Try` function that raises is the worst shape of the defect, because the caller has explicitly asked not to be raised at. It now returns False with a null output, and `FromVariant` raises `ENullableConversion` naming the target.
 - Fix: `ToVariant<T>` leaked `EInvalidCast` for a `T` no Variant type represents, and now raises `ENullableConversion` naming the type. A null nullable still maps to `Variants.Null` for such a `T` rather than raising.

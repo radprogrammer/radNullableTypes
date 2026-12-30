@@ -127,6 +127,7 @@ type
     class function ScalarText(ATypeInfo: PTypeInfo; const AJSON: TJSONValue): string; static;
     class function BooleanOrdinal(ATypeInfo: PTypeInfo; AValue: Boolean): Int64; static;
     class function FloatTypeOf(ATypeInfo: PTypeInfo): TFloatType; static;
+    class function NestedNullable(const AInfo: TTriStateTypeInfo; AInstance: Pointer): Pointer; static;
     class function FloatToJSONText(const AValue: Extended; AFloatType: TFloatType): string; static;
   public
     /// <summary>
@@ -484,14 +485,30 @@ begin
 end;
 
 
+class function TNullableRtti.NestedNullable(const AInfo: TTriStateTypeInfo; AInstance: Pointer): Pointer;
+begin
+  { The address OF the nested TNullable<T>, so the two-state writers can act on it in
+    place. The writers used to replace the whole nested record via TRttiField.SetValue,
+    which on 10.4 and 11 byte-copies a tkMRecord destination instead of treating it as
+    managed -- so whatever the field held was never released (#24). Every reference
+    accumulated: five replacements released none of the five.
+
+    Note the READERS (Presence, TryGetTriStateValue) deliberately keep using
+    FNullableField.GetValue(...).GetReferenceToRawData, which hands back a COPY. That is
+    correct for reading and must not be switched to this: writing through a copy would
+    update the copy and silently drop the write. }
+  Result := PByte(AInstance) + AInfo.FNullableField.Offset;
+end;
+
 class procedure TNullableRtti.SetTriStateUnset(ATypeInfo: PTypeInfo; AInstance: Pointer);
 var
   LInfo: TTriStateTypeInfo;
 begin
   LInfo := CheckTriState(ATypeInfo);
-  { Clear the nested nullable too, so a managed value is not pinned behind an
-    absent field. }
-  LInfo.FNullableField.SetValue(AInstance, MakeNull(LInfo.FNullableType));
+  { Clear the nested nullable IN PLACE, so a managed value is released rather than pinned
+    behind an absent field (I-7). In place, not by replacing the record -- see
+    NestedNullable for why that matters on 10.4 and 11. }
+  SetInstanceNull(LInfo.FNullableType, NestedNullable(LInfo, AInstance));
   LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(False));
 end;
 
@@ -501,7 +518,7 @@ var
   LInfo: TTriStateTypeInfo;
 begin
   LInfo := CheckTriState(ATypeInfo);
-  LInfo.FNullableField.SetValue(AInstance, MakeNull(LInfo.FNullableType));
+  SetInstanceNull(LInfo.FNullableType, NestedNullable(LInfo, AInstance));
   LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(True));
 end;
 
@@ -511,8 +528,14 @@ var
   LInfo: TTriStateTypeInfo;
 begin
   LInfo := CheckTriState(ATypeInfo);
-  { MakeNullable casts AValue to the underlying type when needed. }
-  LInfo.FNullableField.SetValue(AInstance, MakeNullable(LInfo.FNullableType, AValue));
+  { SetInstanceValue casts AValue to the underlying type when needed, and maps an EMPTY
+    TValue to null exactly as MakeNullable's own guard used to (I-15) -- so the Null state
+    is still what an empty value produces here.
+
+    FIsSet is written only AFTER this returns: SetInstanceValue raises for a value that
+    cannot be stored, and the record must not be left claiming presence over contents that
+    were never written. }
+  SetInstanceValue(LInfo.FNullableType, NestedNullable(LInfo, AInstance), AValue);
   LInfo.FIsSetField.SetValue(AInstance, TValue.From<Boolean>(True));
 end;
 
