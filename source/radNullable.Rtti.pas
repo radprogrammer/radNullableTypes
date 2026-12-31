@@ -166,7 +166,11 @@ type
     /// </summary>
     class function ToValue<T>(const ANullable: TNullable<T>): TValue; static;
 
-    /// <summary>An empty TValue produces a null nullable.</summary>
+    /// <summary>
+    ///   The UNTYPED TValue.Empty produces a null nullable. A TYPED value is stored even
+    ///   when its contents are empty -- a nil dynamic array, a nil object reference, a nil
+    ///   interface and an empty string all come back with HasValue set (I-15, #32).
+    /// </summary>
     class function FromValue<T>(const AValue: TValue): TNullable<T>; static;
 
     /// <summary>Returns a TJSONNull when null. Caller owns the result.</summary>
@@ -200,8 +204,11 @@ type
     ///   Writes AValue and marks the instance as having a value. AValue is
     ///   cast to the underlying type when it does not already match, so an
     ///   Int64 from a JSON parser can be stored into a TNullable&lt;Integer&gt;.
-    ///   An EMPTY TValue sets the instance to null (releasing any stored value)
-    ///   rather than storing Default(T), matching FromValue&lt;T&gt;.
+    ///   The UNTYPED TValue.Empty sets the instance to null (releasing any stored
+    ///   value) rather than storing Default(T), matching FromValue&lt;T&gt;. A TYPED
+    ///   value whose contents are empty is STORED, with HasValue set (I-15, #32).
+    ///   An out-of-range or unconvertible AValue raises before any field is written,
+    ///   so a rejected call leaves the destination exactly as it was.
     /// </summary>
     class procedure SetInstanceValue(ATypeInfo: PTypeInfo; AInstance: Pointer; const AValue: TValue); static;
 
@@ -765,7 +772,14 @@ begin
     end;
   end;
 
-  Result := AValue.TryCast(ATargetType, AResult);
+  { EmptyAsAnyType = False, which the parameter does NOT default to. Left at its default,
+    an IsEmpty source converts SUCCESSFULLY to a zeroed value of ANY target type -- so once
+    #32 let a typed empty past the callers' guards, a nil TBytes or a nil object would have
+    quietly satisfied a TNullable<Integer> as 0 instead of being refused. Nothing is lost by
+    switching it off: every caller tests TypeInfo = nil itself before getting here, and a
+    typed empty whose type genuinely matches the target still takes the identical-type short
+    circuit above. }
+  Result := AValue.TryCast(ATargetType, AResult, False);
 end;
 
 
@@ -779,7 +793,8 @@ begin
     takes TryCast's identical-type short circuit. }
   Result := TryCheckedCast(AValue, System.TypeInfo(T), LCast, ARangeError);
   if Result then
-    Result := LCast.TryAsType<T>(AResult);
+    { EmptyAsAnyType = False here too, for the reason given in TryCheckedCast. }
+    Result := LCast.TryAsType<T>(AResult, False);
 end;
 
 
@@ -892,7 +907,11 @@ var
   LValue: T;
   LRangeError: string;
 begin
-  if AValue.IsEmpty then
+  { TypeInfo = nil, not IsEmpty: only an UNTYPED TValue means null (I-15). IsEmpty is also
+    True for a nil dynamic array, a nil object and a nil interface, which are PRESENT
+    values -- so a present empty TBytes used to come back null from its own round trip
+    (#32). }
+  if AValue.TypeInfo = nil then
     Exit(TNullable<T>.Null);
   { TryCheckedAs rather than AsType so a mismatch raises ENullableConversion instead of
     a bare EInvalidCast -- the same treatment FromVariant already gave this case -- and so
@@ -1008,12 +1027,19 @@ var
 begin
   LInfo := CheckNullable(ATypeInfo);
 
-  { An empty TValue carries nothing to store, so it means null -- the same mapping
-    the compile-time FromValue<T> already documents. This must come BEFORE the cast
-    below: TValue.Empty.TryCast into the inner type SUCCEEDS, yielding a
-    default-constructed value, so without this guard the instance would report
-    HasValue for a value that was never supplied. }
-  if AValue.IsEmpty then
+  { An UNTYPED TValue carries nothing to store, so it means null -- the same mapping the
+    compile-time FromValue<T> already documents. This must come BEFORE the cast below:
+    TValue.Empty.TryCast into the inner type SUCCEEDS, yielding a default-constructed
+    value, so without this guard the instance would report HasValue for a value that was
+    never supplied.
+
+    TypeInfo = nil rather than IsEmpty, which is the #32 decision recorded on I-15. IsEmpty
+    is also True for a nil dynamic array, a nil object, a nil interface and the other nil
+    reference kinds -- all PRESENT values -- so this guard used to turn a present empty
+    TBytes into an absent one, and on the tri-state path into an explicit null, which on a
+    PATCH surface means "clear this attribute". An empty STRING was never affected: IsEmpty
+    answers by TypeKind and the string kinds fall through to False. }
+  if AValue.TypeInfo = nil then
   begin
     SetInstanceNull(ATypeInfo, AInstance);
     Exit;
@@ -1059,7 +1085,12 @@ end;
 class function TNullableRtti.MakeNullable(ATypeInfo: PTypeInfo; const AValue: TValue): TValue;
 begin
   Result := MakeNull(ATypeInfo);
-  if not AValue.IsEmpty then
+  { Still the same test SetInstanceValue makes, so the two agree: a typed empty value is
+    BOXED AS A VALUE here, not skipped (#32). Redundant rather than load-bearing -- the
+    callee would route an untyped TValue to SetInstanceNull and MakeNull has already
+    produced a null -- and kept so the boxing path does not depend on the callee for its
+    early-out (I-15). }
+  if AValue.TypeInfo <> nil then
     SetInstanceValue(ATypeInfo, Result.GetReferenceToRawData, AValue);
 end;
 

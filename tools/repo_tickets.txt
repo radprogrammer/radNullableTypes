@@ -1651,6 +1651,7 @@ Acceptance criteria:
 ---
 Title: Decide how a typed empty value interacts with I-15 (a present empty TBytes becomes null)
 Issue: #32
+Status: closed
 Labels: bug, design, docs
 Body:
 Found by an external review of 0290225 (0.7.58.0) and independently reproduced on all four

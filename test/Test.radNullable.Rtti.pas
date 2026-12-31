@@ -131,6 +131,14 @@ type
       13:00:00 on those three versions. }
     [Test] procedure UnquotedNumberIsRefusedByQuotedTargets;
 
+    { #32. I-15's guards tested TValue.IsEmpty, which is True for a nil dynamic array, a
+      nil object and a nil interface -- all PRESENT values -- so a present empty TBytes
+      came back null from its own ToValue / FromValue round trip, and on the tri-state
+      path became an explicit null. The discriminator is now TypeInfo = nil, so only the
+      untyped TValue.Empty means null. }
+    [Test] procedure TypedEmptyValuesStayPresent;
+    [Test] procedure TypedEmptyCannotSatisfyAnUnrelatedTarget;
+
     [Test] procedure JsonRejectsNonFiniteFloatsOnEncode;
     [Test] procedure JsonFloatDecodeRangeChecksAndRejectsNonFinite;
     [Test] procedure JsonDoubleEmitsExactText;
@@ -173,6 +181,10 @@ type
   { A kind the scalar mapper deliberately does not handle (tkSet), used to reach
     the "No JSON mapping for %s" fallthrough in both directions. }
   TRttiColors = set of TRttiColor;
+
+  { Declared locally rather than using System.SysUtils.TBytes, so the #32 assertions name a
+    type this unit owns and a future RTL change to that alias cannot quietly move them. }
+  TRttiBytes = array of Byte;
 
   { A nested routine may not take type parameters (E2531), and a DUnitX test method cannot
     itself be generic -- so the per-type Variant round trip lives here, the same shape
@@ -1139,11 +1151,16 @@ begin
   Assert.AreEqual('', S.ValueOrDefault,
     'the stored value must be cleared, not just the has-value flag');
 
-  { MakeNullable's own IsEmpty guard is now redundant rather than load-bearing --
-    it must still box a null either way. }
+  { MakeNullable's own early-out is redundant rather than load-bearing -- it must still
+    box a null either way. }
   V := TNullableRtti.MakeNullable(TypeInfo(TNullable<Integer>), TValue.Empty);
   Assert.IsFalse(TNullableRtti.InstanceHasValue(TypeInfo(TNullable<Integer>), V.GetReferenceToRawData),
     'MakeNullable must box a null for an empty TValue');
+
+  { Every assertion above uses the UNTYPED TValue.Empty, which is what #17 pinned and what
+    #32 deliberately left alone -- the guards moved from IsEmpty to TypeInfo = nil and
+    TValue.Empty is the only shape with no TypeInfo, so none of this needed adjusting.
+    TypedEmptyValuesStayPresent covers the other side. }
 end;
 
 procedure TNullableRttiTests.JSONToValueRejectsWrongKindForQuotedTargets;
@@ -2052,6 +2069,122 @@ begin
   finally
     LStr.Free;  // FromJSON does not take ownership (I-10)
   end;
+end;
+
+procedure TNullableRttiTests.TypedEmptyValuesStayPresent;
+var
+  LBytes: TNullable<TRttiBytes>;
+  LObj: TNullable<TObject>;
+  LIntf: TNullable<IInterface>;
+  LStr: TNullable<string>;
+  LTriBytes: TTriState<TRttiBytes>;
+  LTriObj: TTriState<TObject>;
+  LBoxed: TValue;
+  LEmptyBytes: TRttiBytes;
+begin
+  LEmptyBytes := nil;
+
+  { The reported case. A present empty TBytes went through its OWN round trip and came back
+    absent, because IsEmpty is True for a zero-length dynamic array. "Absent" and "empty"
+    are different facts and the TValue boundary can carry both, since TValue.Empty is the
+    only shape with no TypeInfo at all. }
+  LBytes := TNullableRtti.FromValue<TRttiBytes>(
+    TNullableRtti.ToValue<TRttiBytes>(TNullable<TRttiBytes>.Create(LEmptyBytes)));
+  Assert.IsTrue(LBytes.HasValue, 'a present empty dynamic array must survive the TValue round trip');
+  { Length returns NativeInt, so a literal 0 cannot be inferred against it (E2532). }
+  Assert.IsTrue(Length(LBytes.Value) = 0, 'and must still be empty');
+
+  { A nil object reference and a nil interface reach the same GetIsEmpty arms, so they had
+    the identical defect. The interface case matters most: TTriState<IInterface> is what the
+    counted-reference work in #24 exercises, and a nil interface silently becoming null
+    there would be a release the caller never asked for. }
+  LObj := TNullableRtti.FromValue<TObject>(
+    TNullableRtti.ToValue<TObject>(TNullable<TObject>.Create(nil)));
+  Assert.IsTrue(LObj.HasValue, 'a present nil object reference must survive the round trip');
+  Assert.IsTrue(LObj.Value = nil, 'and must still be nil');
+
+  LIntf := TNullableRtti.FromValue<IInterface>(
+    TNullableRtti.ToValue<IInterface>(TNullable<IInterface>.Create(nil)));
+  Assert.IsTrue(LIntf.HasValue, 'a present nil interface must survive the round trip');
+  Assert.IsTrue(LIntf.Value = nil, 'and must still be nil');
+
+  { The empty STRING is here to pin that it was NEVER affected, contradicting the ticket:
+    GetIsEmpty answers by TypeKind and the string kinds fall through to False. Asserted so a
+    future reader does not go looking for a defect that was not there, and so a change to
+    the guard cannot quietly start treating '' as absent. }
+  LStr := TNullableRtti.FromValue<string>(
+    TNullableRtti.ToValue<string>(TNullable<string>.Create('')));
+  Assert.IsTrue(LStr.HasValue, 'an empty string was always a value and must stay one');
+  Assert.AreEqual('', LStr.Value);
+
+  { The tri-state path is where this mattered most. An empty collection arriving as an
+    explicit null on a PATCH surface means "clear this attribute" -- the destructive
+    reading of the same bytes. }
+  TNullableRtti.SetTriStateValue(TypeInfo(TTriState<TRttiBytes>), @LTriBytes,
+    TValue.From<TRttiBytes>(LEmptyBytes));
+  Assert.IsTrue(TNullableRtti.Presence(TypeInfo(TTriState<TRttiBytes>), @LTriBytes) = tspValue,
+    'a present empty dynamic array must be the Value state, not Null');
+
+  TNullableRtti.SetTriStateValue(TypeInfo(TTriState<TObject>), @LTriObj, TValue.From<TObject>(nil));
+  Assert.IsTrue(TNullableRtti.Presence(TypeInfo(TTriState<TObject>), @LTriObj) = tspValue,
+    'a present nil object must be the Value state, not Null');
+
+  { MakeNullable shares the guard and must agree with SetInstanceValue rather than skipping
+    the write -- the asymmetry the ticket flagged as being on this path too. }
+  LBoxed := TNullableRtti.MakeNullable(TypeInfo(TNullable<TRttiBytes>), TValue.From<TRttiBytes>(LEmptyBytes));
+  Assert.IsTrue(TNullableRtti.InstanceHasValue(TypeInfo(TNullable<TRttiBytes>), LBoxed.GetReferenceToRawData),
+    'MakeNullable must box a typed empty as a VALUE');
+
+  { And the untyped case must still be null through the same member, so the two readings of
+    "empty" stay distinguishable at every entry point (#17). }
+  LBoxed := TNullableRtti.MakeNullable(TypeInfo(TNullable<TRttiBytes>), TValue.Empty);
+  Assert.IsFalse(TNullableRtti.InstanceHasValue(TypeInfo(TNullable<TRttiBytes>), LBoxed.GetReferenceToRawData),
+    'MakeNullable must still box a null for the untyped TValue.Empty');
+  Assert.IsTrue(TNullableRtti.FromValue<TRttiBytes>(TValue.Empty).IsNull,
+    'TValue.Empty must still mean null for a type whose empty value is now a value');
+end;
+
+procedure TNullableRttiTests.TypedEmptyCannotSatisfyAnUnrelatedTarget;
+var
+  LMsg: string;
+  N: TNullable<Integer>;
+  LEmptyBytes: TRttiBytes;
+begin
+  { The consequence of letting a typed empty past the guard, and it is NOT theoretical --
+    measured by flipping the one parameter back. TValue.TryCast and TryAsType take an
+    EmptyAsAnyType flag that DEFAULTS TO TRUE, under which an IsEmpty source converts
+    successfully to a zeroed value of ANY target type. With the default left in place, a nil
+    TBytes stored into a TNullable<Integer> as 0 with HasValue set, and SetInstanceValue
+    OVERWROTE a destination holding 42 with that 0 -- the same silent corruption #26 was
+    filed for, reintroduced through #32's own guard. The checked conversion passes False. }
+  LEmptyBytes := nil;
+
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromValue<Integer>(TValue.From<TRttiBytes>(LEmptyBytes));
+    end);
+  Assert.IsTrue(LMsg.Contains('Integer'),
+    'an empty dynamic array must be refused by an Integer target, not zeroed into it; got: ' + LMsg);
+
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.FromValue<Integer>(TValue.From<TObject>(nil));
+    end);
+  Assert.IsTrue(LMsg.Contains('Integer'),
+    'a nil object must be refused by an Integer target; got: ' + LMsg);
+
+  { And the destination survives, which is what the EmptyAsAnyType default destroyed. }
+  N := 42;
+  LMsg := CaptureConversionError(
+    procedure
+    begin
+      TNullableRtti.SetInstanceValue(TypeInfo(TNullable<Integer>), @N, TValue.From<TRttiBytes>(LEmptyBytes));
+    end);
+  Assert.IsTrue(LMsg.Contains('TRttiBytes'), 'the rejected source type must be named; got: ' + LMsg);
+  Assert.IsTrue(N.HasValue, 'a refused empty-source write must not clear the destination');
+  Assert.AreEqual(42, N.Value, 'a refused empty-source write must not overwrite the destination');
 end;
 
 procedure TNullableRttiTests.JsonRejectsNonFiniteFloatsOnEncode;

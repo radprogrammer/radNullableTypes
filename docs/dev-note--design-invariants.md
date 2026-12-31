@@ -468,13 +468,17 @@ above. A guard that should never fire is still bound by the contract if it ever 
 
 ---
 
-## I-15: An empty TValue means null in both conversion layers
+## I-15: An UNTYPED empty TValue means null in both conversion layers
 
 Rule:
-An empty `TValue` maps to null in BOTH layers. `FromValue<T>(TValue.Empty)` returns
-a null nullable, and `SetInstanceValue(..., TValue.Empty)` routes through
-`SetInstanceNull` rather than storing anything. The `IsEmpty` guard in
-`SetInstanceValue` must run BEFORE the cast attempt.
+A `TValue` carrying no type at all -- `TValue.Empty`, for which `TypeInfo` is `nil` --
+maps to null in BOTH layers. `FromValue<T>(TValue.Empty)` returns a null nullable, and
+`SetInstanceValue(..., TValue.Empty)` routes through `SetInstanceNull` rather than
+storing anything. The guard in `SetInstanceValue` must run BEFORE the cast attempt.
+
+A TYPED `TValue` is a VALUE, however empty its contents: a nil dynamic array, a nil
+object reference, a nil interface and an empty string are all stored, with `HasValue`
+set. The discriminator is `AValue.TypeInfo = nil`, never `AValue.IsEmpty`.
 
 Why it exists:
 `TValue.Empty.TryCast` into the inner type SUCCEEDS, yielding a default-constructed
@@ -490,9 +494,46 @@ What breaks if violated:
 The two layers disagree on identical input, and absent values silently become
 present defaults -- the null-vs-value confusion this library exists to prevent,
 reintroduced at the serializer boundary where it is hardest to see. `MakeNullable`'s
-own `IsEmpty` check is redundant rather than load-bearing now; it is kept so the
-boxing path does not depend on the callee for its early-out, and both behaviours are
-asserted (#17).
+own early-out is redundant rather than load-bearing; it is kept so the boxing path
+does not depend on the callee for its early-out, and both behaviours are asserted
+(#17).
+
+Decision -- the discriminator is the TYPE, not the contents (#32):
+
+The guards were originally written with `AValue.IsEmpty`, and that is a wider test than
+this invariant's rationale above describes: every word of it is about `TValue.Empty` and
+the `TryCast` behaviour, and none of it is about a value that merely happens to be empty.
+`TValue.IsEmpty` is True for a nil dynamic array, a nil object, a nil interface, a nil
+method, a nil pointer and a nil class reference -- all of which are PRESENT values. So a
+present-but-empty `TBytes` round-tripped through `ToValue` / `FromValue` came back null,
+and on the tri-state path it became an explicit `null`, which on a PATCH surface means
+"clear this attribute". That is this invariant's own guard producing the confusion the
+invariant exists to prevent.
+
+Of the two options the ticket put, the decision is to DISTINGUISH the two cases rather
+than document the loss. A serializer author handing this layer a present empty collection
+expects it to stay present; "absent" and "empty" are different facts and the `TValue`
+boundary is capable of carrying both, since `TValue.Empty` is the only shape with no
+`TypeInfo`. Documenting the loss would have been cheaper, but it would have meant a
+library built to keep null and value apart conceding that it cannot, in the one layer a
+serializer actually talks to.
+
+Measured while deciding, and worth keeping because it contradicts the ticket:
+
+- An empty **string** was never affected. `GetIsEmpty` answers by `TypeKind`, and the
+  string kinds fall through to `False`, so `TValue.From<string>('')` was always a value.
+  The ticket lists it among the affected cases; it is not one.
+- `Integer` 0, `Double` 0, `Boolean` False, a zeroed `TGUID` and
+  `TValue.Make(nil, TypeInfo(T), ...)` are likewise all `IsEmpty = False`.
+- The affected set is exactly `GetIsEmpty`'s explicit arms: `tkDynArray` of length 0,
+  and nil `tkClass` / `tkInterface` / `tkMethod` / `tkPointer` / `tkProcedure` /
+  `tkClassRef`.
+
+Consequence that is easy to miss: once a typed empty reaches the cast, `TValue.TryCast`
+and `TryAsType` must be called with `EmptyAsAnyType = False`. That parameter defaults to
+True and makes an `IsEmpty` source convert SUCCESSFULLY to a zeroed value of ANY target
+type, so with the new guard an empty source would silently satisfy an unrelated target
+instead of being refused. The checked conversion passes False for exactly this reason.
 
 ---
 
