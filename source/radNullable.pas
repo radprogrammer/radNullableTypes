@@ -582,7 +582,13 @@ begin
     this routine guards itself. That was built and benchmarked: without the guard every
     comparison of a NON-float T pays two ValueIsNan calls instead of short-circuiting on
     one IsNanCapable, and TNullable<Integer> Equals/CompareTo went 25-45 percent slower
-    (20M iterations, Win64, three interleaved passes). The redundancy is load-bearing. }
+    (20M iterations, Win64, three interleaved passes). The redundancy is load-bearing.
+
+    ACCEPTED UNCOVERED LINE: the Exit(False) below never executes, and cannot, precisely
+    because those guards mean IsNanCapable is already True whenever this is reached. Every
+    float instantiation reports ValueIsNan at 4 of 5 blocks for that reason. Do not chase
+    it -- reaching it would require removing the guards, which is the thing the paragraph
+    above forbids. It joins the TypeName no-RTTI fallback in the accepted set (#18). }
   if not IsNanCapable then
     Exit(False);
   Result := TFloatSupport.IsNanAt(@AValue, FFloatKind);

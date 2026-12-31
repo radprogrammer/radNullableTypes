@@ -23,11 +23,13 @@ Focused, dependency-light nullable and tri-state value types for Delphi.
   from "field explicitly null" -- JSON Merge Patch and cloud update-to-clear
   (PATCH) semantics.
 
-The core unit (`radNullable`) depends only on `System.SysUtils`,
-`System.TypInfo` and `System.Generics.Defaults`. Variant / `TValue` / JSON
-conversions live in a separate companion unit (`radNullable.Rtti`) so that
-merely declaring a nullable field does not drag `System.Rtti`,
-`System.Variants` and `System.JSON` into the unit doing the declaring.
+The core unit (`radNullable`) depends only on `System.SysUtils` and
+`System.Generics.Defaults` in its interface, plus `System.TypInfo` and
+`System.Math` in its implementation -- four leaf RTL units, none of which pull
+in anything heavier. Variant / `TValue` / JSON conversions live in a separate
+companion unit (`radNullable.Rtti`) so that merely declaring a nullable field
+does not drag `System.Rtti`, `System.Variants` and `System.JSON` into the unit
+doing the declaring.
 
 ## Requirements
 
