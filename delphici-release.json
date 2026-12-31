@@ -1,0 +1,356 @@
+{
+  "_notes": {
+    "purpose": "The RELEASE gate. delphici-test.json is the dev loop; this is the stricter variant that tools/tag-release.ps1 runs. There is no include mechanism, so the two files overlap -- keep them in step, and expect a change to one to belong in the other.",
+    "why-a-separate-file-and-not-a-flag": "Only one setting HAS to differ, format.check, and it cannot be set from the command line. Measured: Resolve-DelphiCiConfig merges a pipeline entry's own keys LAST, after the CLI layer, so the dev config's check:false beats -FormatCheck true. Confirmed by perturbing a source file's formatting and running the dev config with -FormatCheck true -- the file was reformatted and the pipeline still reported success. Hence a file rather than a flag (#37).",
+    "format-check": "check:true makes the Format action REPORT instead of rewriting. The dev loop formats source in place, which during a release would mean testing one tree and shipping another: the archive is produced by git archive from the TAG, so a reformat applied after the clean-tree precondition would be tested and then not shipped (#37 item 1).",
+    "configuration-axis": "The installed toolchain builds Debug AND Release because only the dproj Debug config sets DCC_RangeChecking, DCC_IntegerOverflowCheck and DCC_Optimize false. Release sets none of them, so 13 Florence's optimiser and unchecked arithmetic are otherwise never exercised -- which matters for a library whose recent work is all integer range behaviour (#25, #26, #32, #44).",
+    "portable-toolchains-are-debug-only": "Deliberate, and not a compromise. Under DCCBuild the configuration only adds a define: delphi-dccbuild emits no range, overflow or optimisation switches at all, and with no-config dcc falls back to its own defaults -- optimiser on, range and overflow checking off. Neither DEBUG nor RELEASE is referenced anywhere in source or test, so a Release pass on these three would compile byte-identical code. The six portable runs are therefore ALREADY the unchecked-arithmetic case, which is why the axis is only worth adding on the installed one.",
+    "one-badge-writer": "Exactly one test job writes assets/test/test-badge.svg and test-summary.md: 13 Florence Win64 Debug, the combination the README advertises. The other nine gate only. Ten jobs writing one badge path would be last-wins, which is the defect #35 exists to fix. Both artifacts are byte-stable between identical runs, verified by hashing across two, so the release gate can compare them; CodeCoverage_Summary.md cannot be compared because it carries a timestamp.",
+    "verbosity": "normal rather than quiet, and that is required rather than preferred: the module REFUSES failOnWarning and failOnHint below normal, because msbuild omits the summary those counts are parsed from and the gate would silently report zero.",
+    "toolchain-root": "G:/radprogrammer is assumed, consistently with the rest of this estate. A per-job toolchain.rootDir cannot be overridden from the command line for the reason given above, so it is a committed path. That is a global tooling concern rather than one to solve here.",
+    "no-relative-search-paths": "The portable jobs list only ABSOLUTE unitSearchPath entries -- the era-specific RTL and DUnitX -- deliberately. source/ and test/ were there at first and are redundant: dcc runs with the project folder as its working directory, so the .dpr's own in '..\\source\\radNullable.pas' clauses already resolve, and the test units sit beside the .dpr. Removing them was verified to leave all ten runs green, and it makes this file independent of the anchoring rule below, so a future change to how DCCBuild resolves relative paths cannot silently break the release gate. Only the output prefix remains anchoring-sensitive, and it is explicit.",
+    "output-directories": "A relative exeOutputDir anchors DIFFERENTLY PER ENGINE, so the same string would not mean the same thing in the two Build steps below. Measured both ways: under MSBuild it is relative to the PROJECT directory, and under DCCBuild to the CALLER'S CWD -- the latter documented in delphi-dccbuild, which resolves relative output paths before cd-ing into the project folder so a project author's own relative uses/include/resource references keep working. It is correct behaviour, not a bug. Hence the explicit test\\ prefix on the portable (DCCBuild) jobs, and no prefix on the installed (MSBuild) one, whose dproj already writes to test/<Platform>/<Config>. Learned the hard way: without the prefix the six portable exes landed in Win32\\ and Win64\\ at the REPO ROOT while every test job looked under test/, so ten builds reported success and the first portable test job failed with executable not found. The prefix also keeps the output under test/, where the existing Win32/ and Win64/ ignore rules already cover it."
+  },
+  "root": "./",
+  "defaults": {
+    "coverage": {
+      "engine": "radCodeCoverage",
+      "enginePath": "radCodeCoverage.x64.exe",
+      "formats!": [
+        "md",
+        "covdb"
+      ]
+    }
+  },
+  "pipeline": [
+    {
+      "action": "Clean",
+      "level": "deep",
+      "outputLevel": "quiet",
+      "includeFilePattern": [
+        "*.res"
+      ],
+      "jobs": [
+        {
+          "name": "Repo clean"
+        }
+      ]
+    },
+    {
+      "action": "Format",
+      "engine": "radFormatter",
+      "check": true,
+      "outputLevel": "summary",
+      "jobs": [
+        {
+          "name": "Source format",
+          "path": [
+            "source"
+          ]
+        }
+      ]
+    },
+    {
+      "action": "Build",
+      "engine": "MSBuild",
+      "toolchain": {
+        "version": "Latest"
+      },
+      "verbosity": "normal",
+      "jobs": [
+        {
+          "name": "Tests 13 Florence",
+          "projectFile": "test/radNullable.Tests.dproj",
+          "platform": [
+            "Win32",
+            "Win64"
+          ],
+          "configuration": [
+            "Debug",
+            "Release"
+          ],
+          "defines": [
+            "CI"
+          ],
+          "failOnWarning": true,
+          "failOnHint": true
+        }
+      ]
+    },
+    {
+      "action": "Build",
+      "configuration": "Debug",
+      "verbosity": "normal",
+      "jobs": [
+        {
+          "name": "Tests 10.4 Sydney",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win32",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d27.10.4-Sydney"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d27.10.4-Sydney/lib/win32/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win32\\d27-10.4",
+          "dcuOutputDir": "test\\Win32\\d27-10.4\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Tests 10.4 Sydney",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win64",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d27.10.4-Sydney"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d27.10.4-Sydney/lib/win64/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win64\\d27-10.4",
+          "dcuOutputDir": "test\\Win64\\d27-10.4\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Tests 11 Alexandria",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win32",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d28.11-Alexandria"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d28.11-Alexandria/lib/win32/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win32\\d28-11",
+          "dcuOutputDir": "test\\Win32\\d28-11\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Tests 11 Alexandria",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win64",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d28.11-Alexandria"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d28.11-Alexandria/lib/win64/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win64\\d28-11",
+          "dcuOutputDir": "test\\Win64\\d28-11\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Tests 12 Athens",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win32",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d29.12-Athens"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d29.12-Athens/lib/win32/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win32\\d29-12",
+          "dcuOutputDir": "test\\Win32\\d29-12\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Tests 12 Athens",
+          "projectFile": "test/radNullable.Tests.dpr",
+          "platform": "Win64",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "rootDir": "G:/radprogrammer/rad-buildfiles-d29.12-Athens"
+          },
+          "noConfig": true,
+          "defines": [
+            "CI"
+          ],
+          "unitSearchPath": [
+            "G:/radprogrammer/rad-buildfiles-d29.12-Athens/lib/win64/release",
+            "C:/code/DUnitX/Source"
+          ],
+          "namespace": [
+            "Winapi",
+            "System.Win",
+            "Data.Win",
+            "System",
+            "Xml",
+            "Data",
+            "Vcl",
+            "Vcl.Imaging"
+          ],
+          "exeOutputDir": "test\\Win64\\d29-12",
+          "dcuOutputDir": "test\\Win64\\d29-12\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        }
+      ]
+    },
+    {
+      "action": "Test",
+      "timeoutSeconds": 120,
+      "jobs": [
+        {
+          "name": "Tests 13 Florence Win64 Debug",
+          "execute": "./test/Win64/Debug/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet",
+          "badge": "assets/test/test-badge.svg",
+          "summary": "assets/test/test-summary.md"
+        },
+        {
+          "name": "Tests 13 Florence Win64 Release",
+          "execute": "./test/Win64/Release/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 13 Florence Win32 Debug",
+          "execute": "./test/Win32/Debug/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 13 Florence Win32 Release",
+          "execute": "./test/Win32/Release/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 10.4 Sydney Win32",
+          "execute": "./test/Win32/d27-10.4/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 10.4 Sydney Win64",
+          "execute": "./test/Win64/d27-10.4/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 11 Alexandria Win32",
+          "execute": "./test/Win32/d28-11/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 11 Alexandria Win64",
+          "execute": "./test/Win64/d28-11/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 12 Athens Win32",
+          "execute": "./test/Win32/d29-12/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        },
+        {
+          "name": "Tests 12 Athens Win64",
+          "execute": "./test/Win64/d29-12/radNullable.Tests.exe",
+          "arguments": "-b -l:Warning -cm:Quiet"
+        }
+      ]
+    },
+    {
+      "action": "Coverage",
+      "jobs": [
+        {
+          "name": "Test Coverage",
+          "execute": "test/Win64/Debug/radNullable.Tests.exe",
+          "mapFile": "test/Win64/Debug/radNullable.Tests.map",
+          "sourceDir": [
+            "/source"
+          ],
+          "units": [
+            "radNullable",
+            "radNullable.Rtti",
+            "radNullable.Info"
+          ],
+          "outputDir": "assets/coverage",
+          "arguments": [
+            "-b",
+            "-cm:Quiet"
+          ],
+          "badge": "assets/coverage/coverage-badge.svg"
+        }
+      ]
+    }
+  ]
+}

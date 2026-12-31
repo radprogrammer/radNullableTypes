@@ -118,3 +118,11 @@ commit*
 *.md
 *.txt
 *.bat
+
+# The blanket rules above only LOOK harmless: every tracked file they match -- README.md,
+# CHANGELOG.md, delphici-test.json, delphici-test.bat, tools/repo_tickets.txt,
+# tools/tag-release.ps1 -- is tracked because it predates the rule, not because the rule
+# permits it. Anything NEW that matches them is silently skipped by `git add -A`, with a
+# clean `git status` hiding it. So each new one needs an explicit negation here.
+!delphici-release.json
+!delphici-release.bat

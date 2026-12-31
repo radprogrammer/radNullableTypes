@@ -18,7 +18,11 @@
 #   - Inside a git repository, on origin's default branch, with a clean working tree
 #   - origin exists, and local HEAD equals origin/<default branch>
 #   - The tag does not already exist locally or on origin
-#   - The full pipeline (clean, build, test, coverage) passes via delphici-test.json
+#   - The full pipeline passes via delphici-RELEASE.json -- which differs from the dev
+#     loop's delphici-test.json in two ways that matter here: it CHECKS formatting rather
+#     than rewriting it (so a release cannot test one tree and ship another), and it builds
+#     and runs the suite on all four supported Delphi versions, both platforms, plus Release
+#     as well as Debug on the installed one
 #   - The committed coverage badge matches that fresh run, so a stale badge cannot ship
 #   - The demo compiles on every supported Delphi version from the 10.4 floor up
 #
@@ -84,7 +88,13 @@ function Invoke-Git {
 $repoRoot      = (Resolve-Path -Path (Join-Path -Path $PSScriptRoot -ChildPath '..')).Path
 $infoFile      = Join-Path $repoRoot 'source' 'radNullable.Info.pas'
 $changelogFile = Join-Path $repoRoot 'CHANGELOG.md'
-$ciConfig      = Join-Path $repoRoot 'delphici-test.json'
+# The RELEASE pipeline, deliberately not the dev loop's delphici-test.json. The difference
+# that forced a second file is format.check: the dev config pins "check": false, and a
+# pipeline entry's own keys are merged AFTER the CLI layer, so -FormatCheck cannot override
+# it -- measured. A dev-loop run would therefore reformat source/ AFTER the clean-tree
+# precondition above, and the archive ships from the TAG, so the tested tree and the shipped
+# tree could differ (#37). The release config also carries the full version/platform matrix.
+$ciConfig      = Join-Path $repoRoot 'delphici-release.json'
 $demoProject   = 'projects\NullableDemo\NullableDemo.dpr'
 $tag           = "v$Version"
 
@@ -307,7 +317,7 @@ try {
   # This is the gate that makes it a RELEASE build rather than just a tag. A release
   # that cannot be built from its own tag is worse than no release.
 
-  Write-Step "Running the build/test/coverage pipeline (delphici-test.json)..."
+  Write-Step "Running the release pipeline (delphici-release.json: format CHECK, 10 builds, 10 test runs)..."
   if (-not (Test-Path -LiteralPath $ciConfig)) { Fail "Pipeline config not found: $ciConfig" }
 
   $ci = Invoke-DelphiCi -ConfigFile $ciConfig
@@ -315,7 +325,7 @@ try {
     $failed = @($ci.Steps | Where-Object { -not $_.Success } | ForEach-Object { $_.StepName })
     Fail "The pipeline failed$(if ($failed) { " at: $($failed -join ', ')" }). Fix it before tagging."
   }
-  Write-Ok "pipeline passed (clean, build, test, coverage)"
+  Write-Ok "release pipeline passed (format check, 10 builds, 10 test runs, coverage)"
 
   # -------------------------------------------------------------------------
   # Precondition 11: the committed coverage badge matches a fresh run
