@@ -2547,3 +2547,290 @@ Acceptance criteria:
 - [ ] The I-14 error contract still holds for a `tkInteger` target handed a TValue of
       another kind
 - [ ] All four Delphi versions pass, both platforms
+---
+Title: Make TNullable<T>.ValueIsNan self-contained rather than relying on its callers to pre-call IsNanCapable
+Issue: #45
+Labels: enhancement, priority-low
+Body:
+Raised by an external review of the #33 NaN work. NOT a bug today -- filed as maintenance
+hardening so the reasoning is recorded rather than re-derived, and so a future unguarded
+call site cannot introduce the defect silently.
+
+`TNullable<T>.ValueIsNan` (`source/radNullable.pas`) reads the cached class var
+`FFloatKind` and hands it straight to `TFloatSupport.IsNanAt`. `FFloatKind` is populated
+lazily by `IsNanCapable`, and every one of the five call sites guards with
+`IsNanCapable and (ValueIsNan(...) ...)`, so `ValueIsNan` is never reached before the
+cache is warm.
+
+The review claimed this makes `ValueIsNan` "only safe because callers pre-call
+IsNanCapable", fragile under complete Boolean evaluation (`{$B+}`) or a direct call.
+That premise is WRONG and the distinction matters, because it changes what this ticket
+is for:
+
+- `IsNanAt` is TOTAL over every integer kind. Kind 0 (uninitialized) and negative kinds
+  (not NaN-capable) both fall to its `else` and return False. That is deliberate -- it
+  compares `AFloatKind` as an integer rather than casting back to `TFloatType` precisely
+  so a non-float `T` cannot produce an out-of-range cast under range checking -- and it
+  is pinned directly by `test/Test.radNullable.Core.pas`, whose comment records that the
+  branch is otherwise unreachable because every caller short-circuits first.
+- So under `{$B+}` the unguarded `ValueIsNan` evaluates to False, which is exactly what
+  the short-circuit would have produced. Same answer, no crash, no range error. (`{$B}`
+  is also a per-unit directive, so a consumer enabling it does not recompile this unit's
+  logic under it -- though generic bodies are murkier on that point, which is why the
+  safety argument should not rest there.)
+- A direct call before initialization likewise returns False. Correct for a
+  non-NaN-capable `T`; for a float `T` it would under-report a real NaN, but `ValueIsNan`
+  is private and every caller is in this unit.
+
+What IS worth addressing: the precondition is implicit. Nothing in `ValueIsNan` or its
+comment says the cache must be warm, so a future call site added without the
+`IsNanCapable` guard would read as correct and would silently under-report NaN for a
+float `T` on first use. The guarantee currently lives in a test comment and in the
+discipline of five call sites.
+
+Resolution options -- decide, do not do both:
+
+1. Document it. Add to the `ValueIsNan` comment that callers guard with `IsNanCapable`,
+   that `IsNanAt` is total so an unguarded or cold call yields False rather than
+   misbehaving, and point at the covering assertions. Zero runtime cost; keeps the hot
+   path untouched.
+2. Make it self-contained:
+
+       class function TNullable<T>.ValueIsNan(const AValue: T): Boolean;
+       begin
+         if not IsNanCapable then
+           Exit(False);
+         Result := TFloatSupport.IsNanAt(@AValue, FFloatKind);
+       end;
+
+   Statement-sequenced, so it holds under `{$B+}` regardless of evaluation order.
+
+Implementation notes:
+- The form the review proposed (`if IsNanCapable then LKind := FFloatKind else LKind := 0;`
+  then `IsNanAt(@AValue, LKind)`) has a DEAD else branch: when `IsNanCapable` is False,
+  `FFloatKind` is -1 and `IsNanAt(-1)` already returns False. Use the two-line form above
+  instead if option 2 is taken.
+- Option 2 is not free. `CompareTo` calls `ValueIsNan` up to four times per comparison,
+  and `IsNanCapable` is not marked `inline`, so this adds a real call per invocation on
+  the float comparison path. Measure before accepting, or mark `IsNanCapable` inline as
+  part of the change.
+- Option 2 changes one observable behaviour: a direct `ValueIsNan` call on a NaN before
+  any `IsNanCapable` call starts returning True instead of False. Strictly more correct,
+  not currently reachable -- but it means a test asserting the cold-call result has to be
+  written against whichever option is chosen, not both.
+- Do not weaken `IsNanAt`'s totality in either case. The integer comparison and the
+  catch-all `else` are load-bearing for the non-float instantiations and are already
+  covered by test.
+
+Acceptance criteria:
+- [ ] A decision is recorded (comment vs. guard) with its reasoning
+- [ ] The `IsNanCapable` precondition of `ValueIsNan` is explicit in the source, by
+      comment or by construction
+- [ ] `IsNanAt` remains total for kind 0 and negative kinds, with its existing assertions
+      still passing
+- [ ] If option 2: the float comparison path is checked for regression, and the cold-call
+      behaviour is asserted
+- [ ] NaN equality, hashing and ordering as settled by #33 are unchanged on all four
+      Delphi versions
+---
+Title: ValueToJSON may emit false for a truthy ByteBool / WordBool / LongBool whose low byte is zero
+Issue: #46
+Status: closed
+Labels: bug, test, priority-medium
+Body:
+Raised by an external review suggesting regression tests for "extended booleans with
+non-1 truthy payloads". The core comparison path turned out to be fully covered, but the
+ENCODE path is not, and the RTL accessor it uses has a documented carve-out that makes a
+defect plausible. NOT yet reproduced -- the first task is to measure, not to patch.
+
+`ValueToJSON`'s boolean branch is `TJSONBool.Create(AValue.AsBoolean)`
+(`source/radNullable.Rtti.pas`, the `tkEnumeration` arm guarded by `IsBooleanType`).
+`TValue.AsBoolean` in the RTL reads:
+
+    function TValue.AsBoolean: Boolean;
+    begin
+      if not IsEmpty and (FTypeInfo = System.TypeInfo(Boolean)) then
+        Exit(FAsUByte <> 0);
+      AsTypeInternal(Result, System.TypeInfo(Boolean));
+    end;
+
+The truthiness fast path (`FAsUByte <> 0`) applies ONLY when the type is exactly
+`Boolean`. `ByteBool`, `WordBool` and `LongBool` -- the three types `IsBooleanType` also
+accepts -- fall through to `AsTypeInternal(..., TypeInfo(Boolean))`, which is
+`TryCast` + `ExtractRawData` into a one-byte destination. Whether that cast preserves
+truthiness or narrows to the low byte was NOT determined from the RTL source and must be
+measured.
+
+Why the existing tests cannot see it: `JsonRoundTripExtendedBooleans` and
+`DecodedBooleanUsesTheTypesOwnTrue` only ever encode canonical `True` and `False`.
+Canonical True in these types has every byte set, so it survives a read of any width, and
+False is 0 everywhere. The suite has never handed the encoder a FOREIGN truthy payload.
+
+The payload shape that matters is one whose LOW BYTE IS ZERO:
+
+    LongBool with raw $00000100
+    WordBool with raw $0100
+
+Note these are NOT the values the review proposed. 2 and $80 survive a low-byte read and
+would prove nothing; -1 is already the canonical True that every current assertion uses.
+Getting the payload right is the whole test.
+
+Relationship to the rest of the family:
+- #41 fixed the COMPARISON path. `TNullable<T>.BoolIsTrue` scans every byte of `T`, so it
+  is width- and pattern-agnostic by construction and is correctly covered -- the core
+  tests already pair canonical True against a foreign payload of 1 and assert the two
+  differ bitwise before comparing. No gap there; do not re-test it.
+- #31 fixed the DECODE path (`BooleanOrdinal` writes the type's own canonical True).
+  `DecodedBooleanUsesTheTypesOwnTrue` covers it.
+- This ticket is the remaining third: ENCODE, which both prior tickets left alone.
+
+Implementation notes:
+- Measure first, on all four versions and both platforms. Build a `TValue.From<LongBool>`
+  over a raw $00000100 (assign via `Move` or a typed pointer -- `LongBool(True)` will not
+  produce it) and check what `AsBoolean` returns before changing any code.
+- If it does narrow: the fix is to read truthiness the way the core already does rather
+  than trusting `AsBoolean` -- e.g. test `AValue.AsOrdinal <> 0`, which honours the source
+  `OrdType` (the same accessor #44 moved the `tkInteger` encode branch onto). Confirm the
+  I-14 error contract still holds, since `AsOrdinal` raises `EInvalidCast` for a
+  non-ordinal TValue where `AsBoolean` has its own conversion path.
+- If it does NOT narrow: keep the measurement as a test anyway and record the finding, so
+  the carve-out in `AsBoolean` cannot silently become load-bearing later.
+- A foreign payload cannot arrive from this unit's own decoder (#31 guarantees canonical
+  True), so the realistic source is a consumer handing in a record field populated by a
+  Windows API `BOOL` or by interop. Worth stating in the test comment so the scenario is
+  not mistaken for a synthetic one.
+
+Acceptance criteria:
+- [ ] The measurement is recorded for `ByteBool`, `WordBool` and `LongBool` on all four
+      Delphi versions, both platforms
+- [ ] A truthy payload whose low byte is zero encodes as JSON `true` for all three types
+- [ ] Canonical `True` and `False` still encode correctly (regression guard)
+- [ ] A full encode/decode round trip of such a payload compares equal under I-5
+- [ ] The I-14 error contract still holds for the boolean branch handed a TValue of
+      another kind
+- [ ] If no defect is found, the finding is recorded in the source comment and the test is
+      kept as a pin
+---
+Title: DateTimesAreUTC=False round trip is untested across DST boundaries and depends on the machine time zone
+Issue: #47
+Labels: bug, test, priority-medium
+Body:
+Raised by an external review asking for date/time JSON coverage with `DateTimesAreUTC`
+both true and false, including local-time edge cases. The toggle itself IS covered both
+ways; the local-time edge cases are not, and the existing test is also silently
+machine-dependent.
+
+`DateTimesAreUtcToggleRoundTrips` (`test/Test.radNullable.Rtti.pas`) encodes and decodes
+`EncodeDateTime(2026, 8, 19, 13, 45, 30, 0)` under both flag states and asserts the
+instant survives within 1E-5. With UTC=False the text is written shifted by the local bias
+and shifted back on the way in, which is why the test passes regardless of time zone --
+but only because the chosen instant is an ordinary August afternoon.
+
+Two distinct problems:
+
+1. DST boundaries are never exercised. With UTC=False the out-and-back shift is not a
+   bijection at a transition:
+   - the spring-forward GAP -- a wall-clock time that does not exist locally
+   - the fall-back AMBIGUOUS hour -- a wall-clock time that occurs twice
+   At either, encode-then-decode can legitimately land on a different instant, and the
+   1E-5 tolerance is far too tight to absorb a whole hour. Nothing in the suite would
+   notice.
+
+2. The test is time-zone dependent in a way its comment denies. The comment states the
+   value is "preserved regardless of the machine's time zone", which holds for the instant
+   it uses but not as a general property. Every machine the suite runs on today may share
+   a zone where this never surfaces, so a consumer elsewhere hits it first.
+
+Scope note -- half the review's ask is moot by construction and should be recorded rather
+than tested. `FDateTimesAreUTC` is read in exactly two places, both on the `TDateTime`
+path (the `DateToISO8601` encode and the `TryISO8601ToDate` decode). `TDate` and `TTime`
+go through `FormatDateTime` / `StrToDate` / `StrToTime` with no UTC involvement at all, so
+"TDate/TTime with the toggle both ways" cannot differ. Add a source comment saying so
+instead of writing a test that asserts a tautology.
+
+Implementation notes:
+- Decide what the CONTRACT is before writing assertions. This may be a documentation
+  outcome rather than a code change: round-tripping a local wall-clock time through a
+  DST transition is lossy in principle, and the honest answer may be that UTC=False is
+  documented as lossy at transitions and UTC=True (the default) is the only mode with an
+  exact round-trip guarantee. Pin whichever is decided; do not quietly widen the promise.
+- Do not derive expected values from the machine's own zone -- that reproduces the bug in
+  the test. Drive it from a fixed zone via `TTimeZone.Local` substitution if feasible, or
+  compute the transition instants for the running zone and skip with an explicit message
+  when the zone has no DST, so the skip is visible rather than a silent pass.
+- Note that `TryISO8601ToDate(..., False)` and `DateToISO8601(..., False)` are RTL
+  routines; a difference at a transition is the RTL's behaviour, not this unit's, so the
+  fix is likely to be the documented contract plus a pinning test rather than arithmetic
+  of our own.
+- Fix or remove the misleading "regardless of the machine's time zone" comment either way.
+
+Acceptance criteria:
+- [ ] A decision is recorded on whether UTC=False promises an exact round trip, with its
+      reasoning
+- [ ] The spring-forward gap and the fall-back ambiguous hour each have a covering test
+      pinning the decided behaviour, on all four Delphi versions
+- [ ] The test does not silently pass by virtue of the runner's time zone; a zone without
+      DST produces a visible skip, not a green tick
+- [ ] UTC=True continues to round-trip exactly, including at those same instants
+- [ ] The existing comment claiming time-zone independence is corrected
+- [ ] A source comment records that the toggle affects only the `TDateTime` path, so the
+      `TDate` / `TTime` question is answered without a test
+---
+Title: Managed-T lifetime coverage: dynamic array T, record copy, and scope-exit finalization
+Issue: #48
+Labels: test, priority-low
+Body:
+Raised by an external review asking for construct / assign / copy / Clear / force-
+finalization coverage on `TNullable<string>`, interface and dynamic-array `T`. Filed per
+the standing cheap-tickets rule; this is the lowest-severity of the three gaps that review
+surfaced, and it is a COVERAGE gap, not a known defect.
+
+Already covered, do not re-test:
+- interface `T` released by `Clear` -- `ClearReleasesManagedReference` (core and
+  tri-state), which is careful about not leaving a lingering interface temporary alive
+- string and interface released by the RTTI writers -- the three #24 tests
+  (`WritersReleaseThePreviousManagedValue`, `RepeatedReplacementAccumulatesNoReference`,
+  `WritersReleaseThePreviousString`)
+- the runtime null path -- `SetInstanceNullClearsManaged`
+
+Not covered:
+1. A dynamic-array `T`. `TRttiBytes = array of Byte` exists in the Rtti fixture but only
+   to answer #32's typed-empty question; nothing exercises its lifetime, copy or release.
+2. Record COPY. Nothing asserts `A := B` then `A.Clear` leaves `B`'s value intact, or that
+   two copies sharing one managed payload both release correctly.
+3. Scope-exit finalization. Every release assertion goes through `Clear` or a writer; none
+   lets a nullable simply go out of scope and checks the reference was dropped.
+
+Why this is low severity and must not be written up as a suspected bug: `TNullable<T>`
+declares only `class operator Initialize` -- no `Assign`, `Copy` or `Finalize`. Copy and
+finalization are therefore compiler-generated field-wise operations over a record with one
+managed field, which is correct by construction. A stale reference or double free here
+would require a compiler defect, not a defect in this library.
+
+Why it is still worth writing: #24 proved this exact bug family is live in this codebase
+(the tri-state RTTI writers really did leak the previous managed value), and the tests are
+a few lines each. The value is a regression net for the day someone adds an explicit
+`Assign` or `Finalize` operator -- at which point these become load-bearing rather than
+tautological.
+
+Implementation notes:
+- Reuse the existing `TCounted` / `ICounted` destruction-flag helper rather than inventing
+  a second mechanism.
+- For the dynamic-array case a refcount is not directly observable the way a destructor
+  flag is; assert via the array contents surviving a copy and via a nil-after-Clear check
+  rather than trying to read the hidden refcount.
+- Scope-exit finalization needs an inner block or a local procedure so the nullable
+  actually leaves scope before the assertion runs.
+- Expect these to be attributed to the test unit rather than `radNullable.pas` in the
+  coverage report, for the generic-instantiation reason #18 and the #41 coverage note
+  already document. Do not chase the percentage.
+
+Acceptance criteria:
+- [ ] A dynamic-array `T` is exercised for construct / assign / copy / Clear
+- [ ] Copy semantics asserted: clearing one copy leaves the other's value intact
+- [ ] Scope-exit finalization asserted for an interface `T` (destructor flag observed
+      after the nullable leaves scope, without an explicit Clear)
+- [ ] The same for a string `T` in the core fixture, which currently only has the
+      interface case
+- [ ] Suite builds and passes headless with the `CI` define on all four versions; test
+      count reported in the commit message
