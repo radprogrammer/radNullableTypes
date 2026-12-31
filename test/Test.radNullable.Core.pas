@@ -28,6 +28,20 @@ type
     destructor Destroy; override;
   end;
 
+  { #48. A dynamic array is the third shape of managed T, alongside string and interface.
+    Declared here rather than using System.SysUtils.TBytes so the assertions name a type
+    this fixture owns -- the same reason the Rtti fixture declares its own TRttiBytes. }
+  TCoreBytes = array of Byte;
+
+  { An array whose ELEMENTS are reference-counted, which is what makes a dynamic array's
+    release observable at all. DynArrayRefCount is not public (confirmed absent from the
+    10.4 floor's System unit), so releasing a `array of Byte` cannot be seen directly --
+    but releasing an array of interfaces releases its elements, and TCounted flips a flag
+    when its last reference goes. Without this the release half of the dynamic-array test
+    is vacuous: ValueOrDefault returns Default(T) without ever reading FValue, so it
+    answers nil for a cleared nullable whether or not the payload was actually let go. }
+  TCoreRefs = array of ICounted;
+
   [TestFixture]
   TNullableCoreTests = class
   public
@@ -42,6 +56,35 @@ type
 
     // I-7 : Clear releases the stored managed reference
     [Test] procedure ClearReleasesManagedReference;
+
+    { #48. The other three managed-T lifetime paths. TNullable<T> declares only Initialize
+      -- no Assign, Copy or Finalize -- so copying and finalization are compiler-generated
+      field-wise operations over the single managed field, and these assert that really is
+      refcount-correct instead of assuming it.
+
+      How much each one guards was MEASURED rather than asserted, by breaking the library
+      on purpose, and they differ:
+
+      - ClearReleasesManagedString, CopyReleasesIndependently and
+        DynamicArrayPayloadSurvivesCopyAndClear all FAIL if Clear stops releasing the
+        payload (`FValue := Default(T)` removed). They are real nets over code in this
+        unit.
+      - ScopeExitReleasesManagedReference does NOT, and cannot be broken by adding a
+        custom Finalize either: declaring `class operator Finalize` was measured to run
+        ALONGSIDE the compiler's field finalization, not instead of it, so the payload is
+        still released. It therefore pins a compiler guarantee rather than guarding this
+        unit's own code -- worth keeping because the #13 interface-flag rework would
+        change FHasValue from a Boolean to a managed IInterface and make the record's
+        finalization shape load-bearing, but it should not be mistaken for a net today. }
+    [Test] procedure ClearReleasesManagedString;
+    [Test] procedure CopyReleasesIndependently;
+    [Test] procedure ScopeExitReleasesManagedReference;
+    [Test] procedure DynamicArrayPayloadSurvivesCopyAndClear;
+  private
+    { Helper for the test above, not a test itself -- see its own comment for why the
+      release half needs a scope of its own. }
+    procedure CheckDynamicArrayRelease;
+  public
 
     // Value property
     [Test] procedure ValueRaisesWhenNull;
@@ -180,6 +223,198 @@ begin
   Assert.IsFalse(LDestroyed, 'reference should be alive while held by the nullable');
   N.Clear;
   Assert.IsTrue(LDestroyed, 'Clear must release the stored managed reference (I-7)');
+end;
+
+{ #48. The string counterpart of the test above, which only ever covered an interface T.
+  A string has no destructor to observe, so the reference is counted directly.
+
+  Every assertion is RELATIVE to a baseline taken after the lift, never against an
+  absolute number. The implicit operator returns a TNullable<string> by value, and how
+  long the compiler keeps that temporary alive is not guaranteed to be identical across
+  10.4 / 11 / 12 / 13 -- an absolute expectation would be asserting the compiler's
+  temporary policy rather than this type's behaviour, and would be flaky for a reason
+  having nothing to do with the thing under test. }
+procedure TNullableCoreTests.ClearReleasesManagedString;
+var
+  N: TNullable<string>;
+  LText: string;
+  LBase: Integer;
+begin
+  { Built at runtime, not written as a literal: a literal is a constant string whose
+    refcount is -1, which would make every assertion below vacuously true. }
+  LText := 'payload-' + IntToStr(48);
+  Assert.IsTrue(StringRefCount(LText) > 0, 'the probe string must be heap-allocated, or this test asserts nothing');
+
+  N := LText;
+  LBase := StringRefCount(LText);
+  Assert.IsTrue(LBase >= 2, 'the local and the nullable must each hold a reference');
+
+  N.Clear;
+  Assert.AreEqual(NativeInt(LBase - 1), NativeInt(StringRefCount(LText)),
+    'Clear must drop exactly the nullable''s reference (I-7)');
+  Assert.IsTrue(N.IsNull, 'Clear must leave the nullable null');
+  Assert.AreEqual('payload-48', LText, 'the caller''s own string must be untouched');
+end;
+
+procedure TNullableCoreTests.CopyReleasesIndependently;
+var
+  A, B: TNullable<ICounted>;
+  LRef: ICounted;
+  LDestroyed: Boolean;
+  S1, S2: TNullable<string>;
+  LText, LSeen: string;
+  LBase: Integer;
+begin
+  { Interface T. Assigned through a typed interface variable and then dropped, the same
+    way ClearReleasesManagedReference does it, so the nullable holds the only reference
+    before the copy is taken. }
+  LDestroyed := True;
+  LRef := TCounted.Create(@LDestroyed);
+  A := LRef;
+  LRef := nil;
+  Assert.IsFalse(LDestroyed, 'the nullable should hold the only reference before the copy');
+
+  B := A;
+  A.Clear;
+  Assert.IsTrue(A.IsNull, 'clearing one copy must clear that copy');
+  Assert.IsTrue(B.HasValue, 'clearing one copy must not disturb the other');
+  Assert.IsFalse(LDestroyed,
+    'the object must survive while the other copy holds it -- a copy that failed to AddRef would have freed it here');
+
+  B.Clear;
+  Assert.IsTrue(LDestroyed, 'releasing the LAST copy must destroy the object');
+
+  { String T. Relative to a baseline for the reason given on ClearReleasesManagedString;
+    note that `S2 := S1` is a plain record assignment with no operator involved, so that
+    step at least introduces no temporary of its own. }
+  LText := 'shared-' + IntToStr(48);
+  S1 := LText;
+  LBase := StringRefCount(LText);
+
+  S2 := S1;
+  Assert.AreEqual(NativeInt(LBase + 1), NativeInt(StringRefCount(LText)),
+    'a record copy must take its own reference to the payload');
+
+  S1.Clear;
+  Assert.AreEqual(NativeInt(LBase), NativeInt(StringRefCount(LText)),
+    'clearing one copy must drop exactly one reference');
+  Assert.IsTrue(S2.HasValue, 'the surviving copy must still hold a value');
+
+  { Read the survivor into a named local and release it again before the final count.
+    MEASURED, not precautionary: passing S2.Value straight to Assert.AreEqual left the
+    returned string alive to the end of the routine, and the last assertion then read one
+    phantom reference too many (expected 1, got 2). The getter returns a string by value,
+    so something has to own it; making that owner explicit is what keeps the final
+    measurement about the nullable rather than about temporary lifetime. }
+  LSeen := S2.Value;
+  Assert.AreEqual(LText, LSeen, 'the surviving copy must still hold the right value');
+  LSeen := '';
+
+  S2.Clear;
+  Assert.AreEqual(NativeInt(LBase - 1), NativeInt(StringRefCount(LText)),
+    'clearing the last copy must drop its reference too, leaving only the caller''s own');
+end;
+
+procedure TNullableCoreTests.ScopeExitReleasesManagedReference;
+var
+  LDestroyed: Boolean;
+
+  { A nested procedure, so the nullable genuinely leaves scope before the outer assertion
+    runs. Note there is no Clear call anywhere in here: the release has to come from the
+    compiler-generated finalization of the record itself, which is the whole point. }
+  procedure HoldThenLeaveScope;
+  var
+    N: TNullable<ICounted>;
+    LRef: ICounted;
+  begin
+    LRef := TCounted.Create(@LDestroyed);
+    N := LRef;
+    LRef := nil;
+    Assert.IsFalse(LDestroyed, 'the reference must be alive inside the scope holding it');
+  end;
+
+begin
+  LDestroyed := True; // prove the constructor resets it
+  HoldThenLeaveScope;
+  Assert.IsTrue(LDestroyed,
+    'leaving scope must finalize the record and release its managed value, with no Clear involved');
+end;
+
+procedure TNullableCoreTests.DynamicArrayPayloadSurvivesCopyAndClear;
+var
+  A, B: TNullable<TCoreBytes>;
+  LData: TCoreBytes;
+begin
+  { The third managed shape, and the awkward one to observe: there is no destructor flag
+    and DynArrayRefCount is not public (confirmed absent from the 10.4 floor's System
+    unit), so the payload is watched through its LENGTH and CONTENTS instead. That is
+    also what a consumer would actually notice, which makes it the right assertion rather
+    than merely the available one. }
+  SetLength(LData, 3);
+  LData[0] := 10;
+  LData[1] := 20;
+  LData[2] := 30;
+
+  A := LData;
+  Assert.IsTrue(A.HasValue, 'a dynamic-array payload must lift like any other T');
+  Assert.AreEqual(NativeInt(3), NativeInt(Length(A.Value)), 'the length must survive the lift');
+  Assert.AreEqual(NativeInt(20), NativeInt(A.Value[1]), 'the contents must survive the lift');
+
+  B := A;
+  A.Clear;
+
+  Assert.IsTrue(A.IsNull, 'clearing one copy must clear that copy');
+  Assert.IsTrue(B.HasValue, 'clearing one copy must not disturb the other');
+  Assert.AreEqual(NativeInt(3), NativeInt(Length(B.Value)), 'the surviving copy must keep its length');
+  Assert.AreEqual(NativeInt(30), NativeInt(B.Value[2]), 'the surviving copy must keep its contents');
+
+  B.Clear;
+  Assert.IsTrue(B.IsNull, 'clearing the last copy must clear it');
+
+  { The caller's own array outlives both nullables. This is the property someone relies on
+    when they pass an array in and keep using their own variable afterwards. }
+  Assert.AreEqual(NativeInt(3), NativeInt(Length(LData)), 'the caller''s own array must survive both nullables');
+  Assert.AreEqual(NativeInt(10), NativeInt(LData[0]), 'the caller''s own contents must be unaffected');
+
+  { And now the RELEASE half, which the byte array above cannot show. An array of
+    interfaces is released element-wise, so a flag flipping is proof the payload was let
+    go rather than merely reported as absent. }
+  CheckDynamicArrayRelease;
+end;
+
+{ Split out so the array local and the nullable can be given their own scope: the release
+  assertion has to run after the array variable itself is gone, or the caller's reference
+  keeps the element alive and the test proves nothing. }
+procedure TNullableCoreTests.CheckDynamicArrayRelease;
+var
+  N: TNullable<TCoreRefs>;
+  LDestroyed: Boolean;
+
+  procedure FillAndHand;
+  var
+    LRefs: TCoreRefs;
+  begin
+    SetLength(LRefs, 1);
+    LRefs[0] := TCounted.Create(@LDestroyed);
+    N := LRefs;
+    { Drop the ARRAY reference only. Nilling LRefs[0] here would be wrong and was measured
+      to be: a dynamic array is a reference type, so `N := LRefs` shares one array rather
+      than copying it, and clearing the element through either variable clears it for both
+      -- which destroyed the object before N.Clear was ever reached. This is the one place
+      a dynamic-array T genuinely differs from a string T, where assignment is
+      copy-on-write and the caller cannot reach in like that. }
+    LRefs := nil;
+  end;
+
+begin
+  LDestroyed := True; // prove the constructor resets it
+  FillAndHand;
+  Assert.IsFalse(LDestroyed,
+    'the nullable must hold the only reference to the array, and the array the only one to its element');
+
+  N.Clear;
+  Assert.IsTrue(LDestroyed,
+    'clearing a dynamic-array payload must release the array, and with it the elements it owned');
 end;
 
 procedure TNullableCoreTests.ValueRaisesWhenNull;
