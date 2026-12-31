@@ -7,8 +7,36 @@
 # Requires: PowerShell 7+, git and gh on PATH, and the Delphi.PowerShell.CI module.
 #
 # Usage:
-#   pwsh tools/tag-release.ps1 -Version 1.0.49.0 -WhatIf     # dry run, mutates nothing
+#   pwsh tools/tag-release.ps1 -Version 1.0.49.0 -WhatIf     # dry run -- see below
 #   pwsh tools/tag-release.ps1 -Version 1.0.49.0
+#
+# WHAT -WhatIf ACTUALLY DOES (#37 item 3). It creates and pushes NOTHING: no tag, no
+# release, no archive upload. `ShouldProcess` gates every one of those. It is NOT inert,
+# though, and the header used to claim it "mutates nothing", which was wrong:
+#
+#   - it runs `git fetch --tags origin`, so local tag refs are updated
+#   - it runs the WHOLE release pipeline, which rebuilds every exe and regenerates the
+#     tracked badges and the test summary under assets/
+#
+# Both are deliberate, and skipping them would cost more than the honesty does. Without
+# the fetch, the tag-existence precondition checks a stale view of origin and a dry run
+# could pass for a tag that already exists there. Without the pipeline, a dry run stops
+# demonstrating the thing it is mainly good for -- that the gate WOULD pass -- which is
+# the interaction that ticket asks to resolve deliberately rather than by default.
+#
+# AND THE PIPELINE ONLY RUNS BECAUSE IT IS ASKED TO. WhatIfPreference propagates into every
+# nested ShouldProcess-aware cmdlet, so until preconditions 10 and 12 were given an explicit
+# -WhatIf:$false a dry run NARRATED the whole pipeline -- reporting [OK] for every step
+# without building, testing or checking anything -- and 10, 11 and 12 all passed vacuously.
+# The paragraph above described what the dry run was supposed to do, not what it did. Found
+# by tools/Test-ReleaseGate.ps1; see the note at precondition 10.
+#
+# What makes this safe to leave running is the release config: it CHECKS formatting
+# rather than rewriting it, so a dry run cannot alter source/. The artifacts it does
+# rewrite are the ones precondition 11 then asserts are byte-identical, so a dry run on a
+# clean tree leaves a clean tree. The exception is CodeCoverage_Summary.md, which carries
+# a generation timestamp and will show as modified -- expected, and excluded from the
+# check for exactly that reason.
 #
 # Every precondition is validated BEFORE anything is created or pushed:
 #   - Version argument is four parts (W.X.Y.Z), matching this repo's WinVer scheme
@@ -25,6 +53,8 @@
 #     as well as Debug on the installed one
 #   - The committed coverage badge matches that fresh run, so a stale badge cannot ship
 #   - The demo compiles on every supported Delphi version from the 10.4 floor up
+#   - Each of those toolchains resolves the compiler this script expects it to, so a
+#     change to delphi-dccbuild's probe order cannot silently swap compilers
 #
 # And after the tag exists, before the release is published:
 #   - The source archive built from the tag contains every expected entry
@@ -96,6 +126,10 @@ $changelogFile = Join-Path $repoRoot 'CHANGELOG.md'
 # tree could differ (#37). The release config also carries the full version/platform matrix.
 $ciConfig      = Join-Path $repoRoot 'delphici-release.json'
 $demoProject   = 'projects\NullableDemo\NullableDemo.dpr'
+# The standalone script Invoke-DelphiBuild wraps for the DCCBuild engine. Used ONLY by
+# precondition 13, which needs the compilerPath the module does not surface; every actual
+# build still goes through the module.
+$dccBuildScript = 'C:\code\delphi-dccbuild\source\delphi-dccbuild.ps1'
 $tag           = "v$Version"
 
 # The consumer-facing archive: only what the README's install step asks you to add to
@@ -119,10 +153,19 @@ $rtlNamespaces = @('Winapi','System.Win','Data.Win','System','Xml','Data','Vcl',
 # Supported versions with a portable toolchain. Delphi 13 Florence has none -- it is
 # the INSTALLED version, and the delphici pipeline above already builds against it,
 # so the two gates together cover the whole supported range.
+#
+# Compilers is the EXPECTED resolution per platform, relative to the toolchain root, and it
+# is pinned rather than derived -- see precondition 13. The values are measured, not
+# guessed, and the 64-bit ones differ by era: 10.4 and 11 ship dcc64 in bin\ only, while 12
+# moved it to bin64\ AND kept a copy in bin\. So 12 is the one where two candidates exist
+# and only the resolver's probe order decides, which is exactly what #35 asked to pin.
 $toolchains = @(
-  @{ Label = '10.4 Sydney (the I-1 floor)'; Dir = 'rad-buildfiles-d27.10.4-Sydney'   }
-  @{ Label = '11 Alexandria';               Dir = 'rad-buildfiles-d28.11-Alexandria' }
-  @{ Label = '12 Athens';                   Dir = 'rad-buildfiles-d29.12-Athens'     }
+  @{ Label = '10.4 Sydney (the I-1 floor)'; Dir = 'rad-buildfiles-d27.10.4-Sydney'
+     Compilers = @{ Win32 = 'bin\dcc32.exe'; Win64 = 'bin\dcc64.exe' } }
+  @{ Label = '11 Alexandria';               Dir = 'rad-buildfiles-d28.11-Alexandria'
+     Compilers = @{ Win32 = 'bin\dcc32.exe'; Win64 = 'bin\dcc64.exe' } }
+  @{ Label = '12 Athens';                   Dir = 'rad-buildfiles-d29.12-Athens'
+     Compilers = @{ Win32 = 'bin\dcc32.exe'; Win64 = 'bin64\dcc64.exe' } }
 )
 
 Write-Host ""
@@ -320,7 +363,32 @@ try {
   Write-Step "Running the release pipeline (delphici-release.json: format CHECK, 10 builds, 10 test runs)..."
   if (-not (Test-Path -LiteralPath $ciConfig)) { Fail "Pipeline config not found: $ciConfig" }
 
-  $ci = Invoke-DelphiCi -ConfigFile $ciConfig
+  # SUPPRESSING WhatIf FOR THE PIPELINE IS LOAD-BEARING. $WhatIfPreference propagates by
+  # SCOPE, not by parameter, so every nested ShouldProcess-aware cmdlet inherits it -- and
+  # under -WhatIf the whole pipeline merely NARRATED ("What if: Performing the operation
+  # Check (radFormatter)...") while reporting [OK] for every step and returning
+  # Success = $true. Preconditions 10, 11 and 12 were all VACUOUS in a dry run: nothing
+  # built, nothing ran, no artifact was regenerated, so the badge comparison below passed
+  # precisely because nothing had touched the badges. Found by tools/Test-ReleaseGate.ps1,
+  # which could not make the pipeline case or the stale-badge case fail until this landed.
+  #
+  # It has to be the VARIABLE, not a -WhatIf:$false argument: Invoke-DelphiCi declares no
+  # SupportsShouldProcess of its own, so passing the parameter is a binding error -- it is
+  # the cmdlets further in that read the preference. Restored in a finally so nothing after
+  # this point loses its dry-run protection.
+  #
+  # Overriding rather than dropping -WhatIf support is deliberate: the pipeline is the one
+  # expensive thing a dry run genuinely needs to do, and it is SAFE to do, because the
+  # release config CHECKS formatting rather than rewriting it. What -WhatIf must still
+  # suppress -- the tag, the push, the archive and the GitHub release -- is gated further
+  # down and unaffected.
+  $savedWhatIf = $WhatIfPreference
+  try {
+    $WhatIfPreference = $false
+    $ci = Invoke-DelphiCi -ConfigFile $ciConfig
+  } finally {
+    $WhatIfPreference = $savedWhatIf
+  }
   if (-not $ci.Success) {
     $failed = @($ci.Steps | Where-Object { -not $_.Success } | ForEach-Object { $_.StepName })
     Fail "The pipeline failed$(if ($failed) { " at: $($failed -join ', ')" }). Fix it before tagging."
@@ -328,33 +396,43 @@ try {
   Write-Ok "release pipeline passed (format check, 10 builds, 10 test runs, coverage)"
 
   # -------------------------------------------------------------------------
-  # Precondition 11: the committed coverage badge matches a fresh run
+  # Precondition 11: the committed badges and summary match a fresh run
   # -------------------------------------------------------------------------
-  # The coverage step rewrites the TRACKED artifacts under assets/coverage, and the
-  # README links the badge. A stale badge would ship with the release advertising the
-  # wrong number.
+  # The pipeline rewrites TRACKED artifacts under assets/, and the README links both
+  # badges. A stale one ships with the release advertising the wrong number.
   #
-  # Only the BADGE is compared, deliberately. CodeCoverage_Summary.md carries a
-  # "Generated by radCodeCoverage vX on <date> <time>" line, so it differs on every
-  # single run -- checking the whole tree (or that file) would fail every release
-  # unconditionally and teach you to bypass the gate. The badge encodes the coverage
-  # percentage and is byte-stable between identical runs, which is exactly the
-  # property worth asserting. Expect the summary to show as modified afterwards;
-  # that is the timestamp, not staleness.
+  # THREE of the four are compared, and the exclusion is specific rather than
+  # cautious. CodeCoverage_Summary.md carries a "Generated by radCodeCoverage vX on
+  # <date> <time>" line, so it differs on every single run -- checking it would fail
+  # every release unconditionally and teach you to bypass the gate. The other three
+  # carry no timestamp and are byte-stable between identical runs: measured by hashing
+  # all of them across two consecutive pipeline runs, and again across one release run
+  # followed by one dev-loop run, which is why both configs set the SAME summaryTitle.
+  # Expect CodeCoverage_Summary.md to show as modified afterwards; that is the
+  # timestamp, not staleness.
+  #
+  # The test badge and summary were originally excluded with the coverage summary (#37
+  # item 2). That was not a reasoned exclusion -- the timestamp argument simply does not
+  # apply to them.
 
-  Write-Step "Checking the committed coverage badge matches a fresh run..."
-  $badgeRelative = 'assets/coverage/coverage-badge.svg'
-  $badgeStatus = Invoke-Git status --porcelain -- $badgeRelative
-  if ($badgeStatus) {
+  Write-Step "Checking the committed badges and test summary match a fresh run..."
+  $freshnessPaths = @(
+    'assets/coverage/coverage-badge.svg'
+    'assets/test/test-badge.svg'
+    'assets/test/test-summary.md'
+  )
+  $staleArtifacts = @($freshnessPaths | Where-Object { Invoke-Git status --porcelain -- $_ })
+  if ($staleArtifacts.Count -gt 0) {
     Fail @"
-The regenerated coverage badge differs from the one committed at HEAD.
+$($staleArtifacts.Count) regenerated artifact(s) differ from what is committed at HEAD:
 
-       The README links $badgeRelative, so releasing now would advertise a stale
-       coverage number. Commit the regenerated badge and tag the commit that results
-       (remembering the hook will bump the version again).
+$($staleArtifacts | ForEach-Object { "         $_" } | Out-String)
+       The README links the badges, so releasing now would advertise a stale number.
+       Commit the regenerated files and tag the commit that results (remembering the
+       hook will bump the version again).
 "@
   }
-  Write-Ok "committed coverage badge matches a fresh run"
+  Write-Ok "committed badges and test summary match a fresh run ($($freshnessPaths.Count) checked)"
 
   # -------------------------------------------------------------------------
   # Precondition 12: the library compiles on every supported Delphi version
@@ -395,7 +473,8 @@ The regenerated coverage badge differs from the one committed at HEAD.
           -UnitSearchPath (Join-Path $root 'lib' 'win32' 'release') `
           -Namespace $rtlNamespaces `
           -ExeOutputDir $outDir `
-          -DcuOutputDir (Join-Path $outDir 'dcu')
+          -DcuOutputDir (Join-Path $outDir 'dcu') `
+          -WhatIf:$false   # see precondition 10 -- without this a dry run only narrates the compile
 
         if (-not $build.Success -or $build.Errors -gt 0) {
           Fail "Delphi $($tc.Label) failed to compile the demo (exit $($build.ExitCode), $($build.Errors) error(s)):`n$($build.Output)"
@@ -415,6 +494,87 @@ The regenerated coverage badge differs from the one committed at HEAD.
 
     Write-Ok "compiles on every supported version with a portable toolchain"
     Write-Host "      (13 Florence is the installed version and was covered by the pipeline above)" -ForegroundColor DarkGray
+  }
+
+  # -------------------------------------------------------------------------
+  # Precondition 13: each toolchain resolves the compiler we think it does
+  # -------------------------------------------------------------------------
+  # #35's remaining criterion: "a future delphi-dccbuild fix does not silently change which
+  # compiler is used". The hazard is real and has already happened once in reverse -- an
+  # earlier delphi-dccbuild assumed the Delphi-12 layout unconditionally and could not find
+  # dcc64 for 10.4 or 11 at all, which is why that ticket carried a bin\dcc64.exe workaround.
+  # The fix landed, and nothing then asserted WHICH compiler the fix settled on.
+  #
+  # It cannot be read back from Invoke-DelphiBuild: measured, its result object carries no
+  # compiler path, and neither does its information stream in any structured form. The
+  # standalone delphi-dccbuild.ps1 that the module wraps DOES return compilerPath, and being
+  # the same script it is the same resolver -- so asking it directly is a faithful answer
+  # rather than a reimplementation of the probe order, which would be the one thing
+  # guaranteed to drift.
+  #
+  # A one-line program keeps this honest AND cheap: a real compile exercises the real
+  # resolution, and all six combinations together take well under a second (measured
+  # 52-134 ms each). Both platforms, because the Win64 resolution is the era-dependent one
+  # and precondition 12 above only compiles Win32.
+
+  if ($SkipCrossVersion) {
+    Write-Warn "-SkipCrossVersion active; compiler resolution is NOT being pinned (#35)"
+  } else {
+    Write-Step "Checking each toolchain resolves the expected compiler..."
+
+    # Same WhatIf suppression as precondition 10, and needed for MORE reasons here: New-Item
+    # and Set-Content are themselves ShouldProcess-aware, so under -WhatIf the probe
+    # directory and the probe program were never created at all, and delphi-dccbuild.ps1
+    # declares no SupportsShouldProcess so passing it -WhatIf:$false is a binding error.
+    # Suppressing the preference covers all three in one place.
+    $savedWhatIf = $WhatIfPreference
+    $WhatIfPreference = $false
+
+    $probeDir = Join-Path ([System.IO.Path]::GetTempPath()) ("radnt_cc_" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $probeDir | Out-Null
+    try {
+      $probeDpr = Join-Path $probeDir 'CompilerProbe.dpr'
+      Set-Content -LiteralPath $probeDpr -Value "program CompilerProbe;`r`nbegin`r`nend.`r`n" -NoNewline
+
+      foreach ($tc in $toolchains) {
+        $root = Join-Path $ToolchainRoot $tc.Dir
+        foreach ($plat in @('Win32', 'Win64')) {
+          $expectedRel = $tc.Compilers[$plat]
+          $expected    = Join-Path $root $expectedRel
+          $probeOut    = Join-Path $probeDir "$($tc.Dir)-$plat"
+
+          $probe = & $dccBuildScript `
+            -RootDir $root -ProjectFile $probeDpr -Platform $plat -Config Release -NoConfig `
+            -UnitSearchPath (Join-Path $root "lib\$($plat.ToLower())\release") `
+            -Namespace ($rtlNamespaces -join ';') `
+            -ExeOutputDir $probeOut -DcuOutputDir (Join-Path $probeOut 'dcu') 6>$null
+
+          # The INPUT is asserted before the property, so a changed result shape fails loudly
+          # instead of comparing against an empty string and passing.
+          if (-not $probe -or -not $probe.compilerPath) {
+            Fail "Could not read compilerPath for $($tc.Label) $plat. delphi-dccbuild's result shape may have changed; this check cannot be trusted until it is updated."
+          }
+          if ($probe.compilerPath -ne $expected) {
+            Fail @"
+$($tc.Label) $plat resolved an unexpected compiler.
+
+         expected: $expected
+         actual  : $($probe.compilerPath)
+
+       delphi-dccbuild decides this by probing, and the probe order has changed before. If
+       the new path is correct, update the Compilers map near the top of this script -- do
+       not just widen the check.
+"@
+          }
+          Write-Ok "$($tc.Label) $plat -> $expectedRel"
+        }
+      }
+    } finally {
+      Remove-Item -Recurse -Force $probeDir -ErrorAction SilentlyContinue
+      $WhatIfPreference = $savedWhatIf
+    }
+
+    Write-Ok "every toolchain resolves the pinned compiler"
   }
 
   # -------------------------------------------------------------------------

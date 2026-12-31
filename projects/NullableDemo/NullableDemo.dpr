@@ -101,6 +101,14 @@ begin
       Readln;
   except
     on E: Exception do
+    begin
       Writeln(E.ClassName, ': ', E.Message);
+      { Non-zero, so the release gate's RUN step can actually fail. Printing the message
+        and exiting 0 made this handler indistinguishable from a clean tour for anything
+        reading the process status -- the same defect #43 fixed in the test runner -- which
+        would have made "the demo runs as part of the gate" (#35) a check that cannot fail.
+        1 rather than a distinct code: there is nothing here to tell apart. }
+      ExitCode := 1;
+    end;
   end;
 end.

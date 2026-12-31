@@ -126,3 +126,5 @@ commit*
 # clean `git status` hiding it. So each new one needs an explicit negation here.
 !delphici-release.json
 !delphici-release.bat
+!projects/NullableDemo/README.md
+!tools/Test-ReleaseGate.ps1

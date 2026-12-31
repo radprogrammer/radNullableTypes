@@ -4,6 +4,7 @@
 
 ---
 [![Delphi](https://img.shields.io/badge/delphi-red)](https://www.embarcadero.com/products/delphi)
+[![Supported](https://img.shields.io/badge/tested_on-10.4%20%7C%2011%20%7C%2012%20%7C%2013-E62431)](CHANGELOG.md)
 [![Tests](assets/test/test-badge.svg)](assets/test/test-summary.md)
 [![Coverage](assets/coverage/coverage-badge.svg)](assets/coverage/CodeCoverage_Summary.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -342,7 +343,8 @@ The DUnitX suite lives under `test/` (`radNullable.Tests.dproj`) and needs the
 [DUnitX fork](https://github.com/radprogrammer/Fork_DUnitX) on your library path. The
 current pass count is on the [test badge](assets/test/test-summary.md) at the top of this
 page. There is also a runnable console demo under
-[`projects/NullableDemo`](projects/NullableDemo/NullableDemo.dpr).
+[`projects/NullableDemo`](projects/NullableDemo/README.md), which the release gate builds and
+RUNS on every supported version rather than merely compiling.
 
 Pass the `CI` define when building headless, so the TestInsight runner is not activated.
 With the RAD Studio environment set up (`rsvars.bat`), from **cmd.exe**:

@@ -61,7 +61,8 @@
           "execute": "./test/Win64/Debug/radNullable.Tests.exe",
           "arguments": "-b -l:Warning -cm:Quiet",
           "badge": "assets/test/test-badge.svg",
-          "summary": "assets/test/test-summary.md"
+          "summary": "assets/test/test-summary.md",
+          "summaryTitle": "Test Results -- 13 Florence Win64 Debug"
         }
       ]
     },

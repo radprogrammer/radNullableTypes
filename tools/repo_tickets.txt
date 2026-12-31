@@ -1826,6 +1826,7 @@ Acceptance criteria:
 ---
 Title: Run the DUnitX suite across the supported matrix, in the pipeline and in the release gate
 Issue: #35
+Status: closed
 Labels: test, infra, priority-high
 Body:
 Found by an external review of 0290225 (0.7.58.0) and confirmed by reproducing the full
@@ -1997,6 +1998,7 @@ Acceptance criteria:
 ---
 Title: Release gate: the pipeline can rewrite tested source, the freshness check ignores the test badge, and -WhatIf is not a dry run
 Issue: #37
+Status: closed
 Labels: bug, infra
 Body:
 Found by an external review of 0290225 (0.7.58.0) and confirmed by reading

@@ -8,6 +8,7 @@
     "one-badge-writer": "Exactly one test job writes assets/test/test-badge.svg and test-summary.md: 13 Florence Win64 Debug, the combination the README advertises. The other nine gate only. Ten jobs writing one badge path would be last-wins, which is the defect #35 exists to fix. Both artifacts are byte-stable between identical runs, verified by hashing across two, so the release gate can compare them; CodeCoverage_Summary.md cannot be compared because it carries a timestamp.",
     "verbosity": "normal rather than quiet, and that is required rather than preferred: the module REFUSES failOnWarning and failOnHint below normal, because msbuild omits the summary those counts are parsed from and the gate would silently report zero.",
     "toolchain-root": "G:/radprogrammer is assumed, consistently with the rest of this estate. A per-job toolchain.rootDir cannot be overridden from the command line for the reason given above, so it is a committed path. That is a global tooling concern rather than one to solve here.",
+    "the-demo-is-built-and-RUN": "#35 asks for the demo to RUN, not only compile, which #22 made possible by skipping its Readln unless a debugger is attached. Built with DCCBuild because the demo has no .dproj, and against the INSTALLED toolchain with the cfg left in place so dcc resolves the RTL from it -- no rootDir, no noConfig. One job PER PLATFORM rather than one job with both, so each exe gets its own directory: the platform matrix expands INSIDE a job, so a single job cannot vary exeOutputDir and the second build would overwrite the first. The directories are named Win32 and Win64 so the existing ignore rules cover them; the Run step exercises Win64. Worth knowing: the run step only sees an exit code, and the demo used to PRINT its exception and exit 0, which would have made this a gate that cannot fail -- the same defect #43 fixed in the test runner. The demo now sets ExitCode 1 in that handler, verified by injecting a raise.",
     "no-relative-search-paths": "The portable jobs list only ABSOLUTE unitSearchPath entries -- the era-specific RTL and DUnitX -- deliberately. source/ and test/ were there at first and are redundant: dcc runs with the project folder as its working directory, so the .dpr's own in '..\\source\\radNullable.pas' clauses already resolve, and the test units sit beside the .dpr. Removing them was verified to leave all ten runs green, and it makes this file independent of the anchoring rule below, so a future change to how DCCBuild resolves relative paths cannot silently break the release gate. Only the output prefix remains anchoring-sensitive, and it is explicit.",
     "output-directories": "A relative exeOutputDir anchors DIFFERENTLY PER ENGINE, so the same string would not mean the same thing in the two Build steps below. Measured both ways: under MSBuild it is relative to the PROJECT directory, and under DCCBuild to the CALLER'S CWD -- the latter documented in delphi-dccbuild, which resolves relative output paths before cd-ing into the project folder so a project author's own relative uses/include/resource references keep working. It is correct behaviour, not a bug. Hence the explicit test\\ prefix on the portable (DCCBuild) jobs, and no prefix on the installed (MSBuild) one, whose dproj already writes to test/<Platform>/<Config>. Learned the hard way: without the prefix the six portable exes landed in Win32\\ and Win64\\ at the REPO ROOT while every test job looked under test/, so ten builds reported success and the first portable test job failed with executable not found. The prefix also keeps the output under test/, where the existing Win32/ and Win64/ ignore rules already cover it."
   },
@@ -271,6 +272,39 @@
       ]
     },
     {
+      "action": "Build",
+      "configuration": "Release",
+      "verbosity": "normal",
+      "jobs": [
+        {
+          "name": "Demo 13 Florence Win32",
+          "projectFile": "projects/NullableDemo/NullableDemo.dpr",
+          "platform": "Win32",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "version": "Latest"
+          },
+          "exeOutputDir": "projects\\NullableDemo\\Win32",
+          "dcuOutputDir": "projects\\NullableDemo\\Win32\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        },
+        {
+          "name": "Demo 13 Florence Win64",
+          "projectFile": "projects/NullableDemo/NullableDemo.dpr",
+          "platform": "Win64",
+          "engine": "DCCBuild",
+          "toolchain": {
+            "version": "Latest"
+          },
+          "exeOutputDir": "projects\\NullableDemo\\Win64",
+          "dcuOutputDir": "projects\\NullableDemo\\Win64\\dcu",
+          "failOnWarning": true,
+          "failOnHint": true
+        }
+      ]
+    },
+    {
       "action": "Test",
       "timeoutSeconds": 120,
       "jobs": [
@@ -279,7 +313,8 @@
           "execute": "./test/Win64/Debug/radNullable.Tests.exe",
           "arguments": "-b -l:Warning -cm:Quiet",
           "badge": "assets/test/test-badge.svg",
-          "summary": "assets/test/test-summary.md"
+          "summary": "assets/test/test-summary.md",
+          "summaryTitle": "Test Results -- 13 Florence Win64 Debug"
         },
         {
           "name": "Tests 13 Florence Win64 Release",
@@ -325,6 +360,16 @@
           "name": "Tests 12 Athens Win64",
           "execute": "./test/Win64/d29-12/radNullable.Tests.exe",
           "arguments": "-b -l:Warning -cm:Quiet"
+        }
+      ]
+    },
+    {
+      "action": "Run",
+      "timeoutSeconds": 60,
+      "jobs": [
+        {
+          "name": "Demo",
+          "execute": "./projects/NullableDemo/Win64/NullableDemo.exe"
         }
       ]
     },
