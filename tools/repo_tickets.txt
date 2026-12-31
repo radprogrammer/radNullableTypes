@@ -2550,6 +2550,7 @@ Acceptance criteria:
 ---
 Title: Make TNullable<T>.ValueIsNan self-contained rather than relying on its callers to pre-call IsNanCapable
 Issue: #45
+Status: closed
 Labels: enhancement, priority-low
 Body:
 Raised by an external review of the #33 NaN work. NOT a bug today -- filed as maintenance

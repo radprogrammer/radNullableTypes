@@ -137,7 +137,15 @@ type
       float and -1 for everything else. Storing the float KIND rather than a plain flag
       lets ValueIsNan pick the right width without re-reading the RTTI each call. }
     class var FFloatKind: Integer;
-    class function IsNanCapable: Boolean; static;
+    { Split so the INLINE part is just the cached test. The RTTI work lives in
+      InitFloatKind, which runs once per closed instantiation and must NOT be inline: a
+      body calling GetTypeData cannot be expanded while System.TypInfo is only in the
+      implementation uses clause, and the compiler emits H2445 saying so -- which the
+      release pipeline fails on (failOnHint). Outlining it is also simply the right shape:
+      a twenty-line body doing RTTI lookups is a poor inline candidate, a two-instruction
+      cache read is a good one. See #45. }
+    class function IsNanCapable: Boolean; static; inline;
+    class procedure InitFloatKind; static;
     class function ValueIsNan(const AValue: T): Boolean; static;
   public
     /// <summary>
@@ -530,7 +538,7 @@ begin
   Result := False;
 end;
 
-class function TNullable<T>.IsNanCapable: Boolean;
+class procedure TNullable<T>.InitFloatKind;
 var
   LInfo: PTypeInfo;
 begin
@@ -539,15 +547,18 @@ begin
     ftDouble, and a consumer's own `type TPrice = type Double` would be too. Currency and
     Comp are tkFloat as well but are fixed-point and have no NaN, so they are excluded and
     keep delegating straight to the RTL comparers. }
+  LInfo := TypeInfo(T);
+  if (LInfo <> nil) and (LInfo^.Kind = tkFloat) and
+    (GetTypeData(LInfo)^.FloatType in [ftSingle, ftDouble, ftExtended]) then
+    FFloatKind := Ord(GetTypeData(LInfo)^.FloatType) + 1
+  else
+    FFloatKind := -1;
+end;
+
+class function TNullable<T>.IsNanCapable: Boolean;
+begin
   if FFloatKind = 0 then
-  begin
-    LInfo := TypeInfo(T);
-    if (LInfo <> nil) and (LInfo^.Kind = tkFloat) and
-      (GetTypeData(LInfo)^.FloatType in [ftSingle, ftDouble, ftExtended]) then
-      FFloatKind := Ord(GetTypeData(LInfo)^.FloatType) + 1
-    else
-      FFloatKind := -1;
-  end;
+    InitFloatKind;
   Result := FFloatKind > 0;
 end;
 
@@ -556,7 +567,24 @@ begin
   { System.Math.IsNan examines the bit pattern rather than comparing, so it is safe on the
     versions where an ordinary float comparison raises EInvalidOp -- verified on 10.4
     Sydney and 12 Athens before this was relied on. Reading through a typed pointer at the
-    cached width avoids any implicit conversion, which would defeat the point. }
+    cached width avoids any implicit conversion, which would defeat the point.
+
+    SELF-CONTAINED by construction rather than by convention (#45). Every call site still
+    short-circuits on IsNanCapable first, and that guard is kept for a measured reason --
+    see below -- so this test is redundant on every path that exists today. It is here so
+    the precondition cannot be violated by a call site added later, and so the routine is
+    correct under complete Boolean evaluation -- the $B+ state -- whatever order the
+    operands are evaluated in. Note this was never a latent BUG: IsNanAt is total, so a
+    cold or unguarded call already answered False rather than misbehaving. What this
+    removes is an implicit precondition, not a defect.
+
+    DO NOT "simplify" by dropping the IsNanCapable guards at the four call sites now that
+    this routine guards itself. That was built and benchmarked: without the guard every
+    comparison of a NON-float T pays two ValueIsNan calls instead of short-circuiting on
+    one IsNanCapable, and TNullable<Integer> Equals/CompareTo went 25-45 percent slower
+    (20M iterations, Win64, three interleaved passes). The redundancy is load-bearing. }
+  if not IsNanCapable then
+    Exit(False);
   Result := TFloatSupport.IsNanAt(@AValue, FFloatKind);
 end;
 

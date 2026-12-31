@@ -42,6 +42,11 @@ type
     answers nil for a cleared nullable whether or not the payload was actually let go. }
   TCoreRefs = array of ICounted;
 
+  { #45. A float alias used by NOTHING else in the suite. Each closed generic gets its own
+    FFloatKind class var, so this is the only way to observe the lazy cache from a genuinely
+    COLD state -- any type another test touches is already warm by the time this one runs. }
+  TColdFloat = type Double;
+
   [TestFixture]
   TNullableCoreTests = class
   public
@@ -126,6 +131,10 @@ type
       equal to every number. NaN now has defined equality, hashing and ordering. }
     [Test] procedure NanIsDefinedForEqualityOrderingAndHashing;
     [Test] procedure NanHandlingLeavesOtherTypesAlone;
+
+    { #45. The lazy FFloatKind cache, exercised on a closed instantiation that has never
+      been touched before. }
+    [Test] procedure FirstNanComparisonOnAColdInstantiationIsCorrect;
 
     // Named aliases smoke
     [Test] procedure NamedAliasBehavesAsNullable;
@@ -910,6 +919,49 @@ begin
   I2 := 6;
   Assert.IsTrue(I1.CompareTo(I2) < 0, 'a non-float type must be unaffected');
   Assert.IsFalse(I1.Equals(I2), 'a non-float type must be unaffected');
+end;
+
+{ #45. ValueIsNan is private, so its cold-call behaviour cannot be asserted directly; this
+  is the closest the public surface gets. TColdFloat is touched by nothing else, so
+  FFloatKind for this closed instantiation is still 0 when the first comparison below
+  runs, and every NaN rule has to come out right on that very first call with no warm-up.
+
+  Be clear about what this does and does not prove. It does NOT discriminate between
+  guarding ValueIsNan and leaving the precondition to its callers -- both pass, because
+  the call sites consult IsNanCapable first either way and IsNanAt is total regardless.
+  What it pins is that the lazy cache is correct on first use, which is the property the
+  whole FFloatKind scheme rests on and which nothing else in the suite tests cold. }
+procedure TNullableCoreTests.FirstNanComparisonOnAColdInstantiationIsCorrect;
+var
+  LNanA, LNanB, LNum: TColdFloat;
+  A, B, LV, LNull: TNullable<TColdFloat>;
+  LDict: TDictionary<TNullable<TColdFloat>, Integer>;
+begin
+  LNanA := NaN;
+  LNanB := OtherNan;
+  LNum := 2.5;
+  Assert.AreNotEqual(PUInt64(@LNanA)^, PUInt64(@LNanB)^, 'the two NaNs must differ bitwise, or this test is vacuous');
+
+  A := LNanA;
+  B := LNanB;
+  LV := LNum;
+  LNull := NullValue;
+
+  { Equality, hashing and ordering all on the first contact with this instantiation. }
+  Assert.IsTrue(A.Equals(B), 'a cold instantiation must get NaN equality right on the first call');
+  Assert.AreEqual(A.GetHashCode, B.GetHashCode, 'all NaNs must hash alike from cold');
+  Assert.AreEqual(0, A.CompareTo(B), 'two NaNs must compare equal from cold');
+  Assert.IsTrue(A.CompareTo(LV) < 0, 'NaN must sort below a number from cold');
+  Assert.IsTrue(LNull.CompareTo(A) < 0, 'null must still sort below NaN from cold');
+  Assert.IsFalse(A.Equals(LV), 'NaN must not equal a number from cold');
+
+  LDict := TDictionary<TNullable<TColdFloat>, Integer>.Create(TNullableComparer<TColdFloat>.DefaultEquality);
+  try
+    LDict.Add(A, 1);
+    Assert.IsTrue(LDict.ContainsKey(B), 'a NaN key must be found again on a cold instantiation');
+  finally
+    LDict.Free;
+  end;
 end;
 
 initialization
