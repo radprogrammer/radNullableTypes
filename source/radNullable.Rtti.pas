@@ -280,6 +280,22 @@ type
     ///   TDateTime values as already being UTC and emits them with a trailing
     ///   Z. Set to False if your TDateTime fields hold local time and you want
     ///   them converted on the way out. Most cloud APIs expect UTC.
+    ///   <para>
+    ///   Affects the TDateTime path ONLY. TDate and TTime are encoded with
+    ///   FormatDateTime and decoded with TryStrToDate / TryStrToTime, none of
+    ///   which consult a time zone, so the toggle cannot change their output --
+    ///   there is nothing to test on those two and no test asserts otherwise.
+    ///   </para>
+    ///   <para>
+    ///   True round-trips every value exactly, because no time-zone conversion
+    ///   is involved. False does NOT, and the exception is not arithmetic drift:
+    ///   a wall-clock time inside the daylight-saving GAP does not exist locally,
+    ///   so encoding it raises ENullableConversion rather than inventing an
+    ///   instant (#47). A time in the AMBIGUOUS fall-back hour does round-trip
+    ///   exactly, because the emitted offset names which of the two occurrences
+    ///   was meant -- the standard-time one, since GetUTCOffset is called without
+    ///   ForceDaylight.
+    ///   </para>
     /// </summary>
     class property DateTimesAreUTC: Boolean read FDateTimesAreUTC write FDateTimesAreUTC;
   end;
@@ -1200,14 +1216,28 @@ begin
       raise ENullableConversion.CreateFmt('No JSON mapping for %s', [TypeNameOf(ATypeInfo)]);
     end;
   except
-    { EInvalidCast only, and that is still correct -- but the reason has changed, so read
-      this before adding an arm. The tkFloat branch now RAISES deliberately, for a
-      non-finite value (#30), and it raises ENullableConversion directly: the contract
-      class, which this handler must not catch and re-wrap. Everything else reached below
-      (FormatDateTime, CurrToStr, DateToISO8601, GetEnumName, FloatToStrF on a value
-      already known to be finite) is lenient and does not raise, so there is still no
-      EConvertError arm to test. A future branch introducing a FOREIGN raising converter
-      must widen this; one that raises ENullableConversion itself needs nothing. }
+    { TWO foreign classes, and the second one corrects a claim this comment used to make.
+      The tkFloat branch RAISES deliberately for a non-finite value (#30) and raises
+      ENullableConversion directly: the contract class, which these handlers must not
+      catch and re-wrap. An ENullableConversion from anywhere inside the case therefore
+      passes straight through.
+
+      DateToISO8601 is NOT lenient, which is what this comment asserted before #47 and
+      what the absence of a second arm rested on. With DateTimesAreUTC False it calls
+      TTimeZone.Local.GetUTCOffset, and GetUtcOffsetInSeconds RAISES ELocalTimeInvalid
+      for a wall-clock time of kind lttInvalid -- the hour that does not exist locally on
+      the day the clocks spring forward. Measured on 10.4, 11, 12 and 13, both platforms:
+      the same raise on all eight. Without this arm that escaped ValueToJSON as a foreign
+      class, breaking I-14 for a value the caller has no other way to see coming.
+
+      FormatDateTime, CurrToStr, GetEnumName and FloatToStrF (on a value already known to
+      be finite) remain lenient, so there is still no EConvertError arm to test. A future
+      branch introducing another FOREIGN raising converter must widen this; one that
+      raises ENullableConversion itself needs nothing. }
+    on E: ELocalTimeInvalid do
+      raise ENullableConversion.CreateFmt(
+        'Cannot encode %s "%s" as a local time: that wall-clock time does not exist in time zone "%s" (the daylight-saving gap). Set DateTimesAreUTC to True to emit it unshifted',
+        [TypeNameOf(ATypeInfo), DateTimeToStr(AValue.AsExtended), TTimeZone.Local.ID]);
     on E: EInvalidCast do
       raise ENullableConversion.CreateFmt('Cannot encode a %s as %s', [TypeNameOf(AValue.TypeInfo), TypeNameOf(ATypeInfo)]);
   end;

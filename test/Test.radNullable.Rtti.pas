@@ -57,6 +57,12 @@ type
     [Test] procedure JsonRoundTripGuid;
     [Test] procedure DateTimesAreUtcToggleRoundTrips;
 
+    { #47. DateTimesAreUTC=False converts through TTimeZone.Local, so its round trip is
+      only total where every wall-clock time exists and is unique. The transitions are
+      discovered from the RUNNING zone rather than hardcoded, because deriving them from
+      the machine's own rules is the defect this pins, not the fix. }
+    [Test] procedure DateTimeEncodingAtDstTransitions;
+
     // I-11 : caching returns consistent, stable field references
     [Test] procedure InspectCachesFieldReferences;
 
@@ -850,9 +856,14 @@ begin
   LSaved := TNullableRtti.DateTimesAreUTC;
   Assert.IsTrue(LSaved, 'DateTimesAreUTC defaults to True');
   try
-    { Both flag states must round-trip the instant. With UTC=False the text is
-      shifted by the local bias on the way out and back on the way in, so the
-      value is preserved regardless of the machine's time zone. }
+    { Both flag states must round-trip this instant. Note what UTC=False actually does,
+      because the comment here used to describe it wrongly: DateToISO8601 does NOT shift
+      the digits: it writes the local wall clock verbatim and appends the zone's offset
+      (so '...T13:45:30.000-05:00'), and the decoder converts that back. The round trip
+      therefore holds for any instant whose wall-clock time exists and is unique in the
+      running zone -- which is a property of THIS instant, an ordinary August afternoon,
+      not a general guarantee. DateTimeEncodingAtDstTransitions covers the instants where
+      it does not hold. }
     TNullableRtti.DateTimesAreUTC := True;
     J := TNullableRtti.ValueToJSON(TypeInfo(TDateTime), TValue.From<TDateTime>(LDT));
     try
@@ -871,6 +882,132 @@ begin
       J.Free;
     end;
     Assert.AreEqual(Extended(LDT), Extended(LBack), 1E-5);
+  finally
+    TNullableRtti.DateTimesAreUTC := LSaved;
+  end;
+end;
+
+{ #47. Discovers the running zone's own transitions by scanning a year and asking
+  TTimeZone for each slot's TLocalTimeType, rather than hardcoding a rule. Hardcoding US
+  dates would make the test pass in one zone and be vacuous everywhere else, and deriving
+  the EXPECTED VALUES from the machine's rules is the very mistake this pins -- so the
+  zone supplies only the INSTANTS, never the expected outcome. }
+function FindLocalTimeType(AYear: Word; AWanted: TLocalTimeType; out AFound: TDateTime): Boolean;
+var
+  LDT, LEnd: TDateTime;
+  LType: TLocalTimeType;
+begin
+  AFound := 0;
+  LDT := EncodeDate(AYear, 1, 1);
+  LEnd := EncodeDate(AYear, 12, 31) + 1;
+  while LDT < LEnd do
+  begin
+    { GetLocalTimeType is total -- unlike GetUTCOffset it does not raise on an invalid
+      time, which is the whole reason it can be used to FIND one. }
+    LType := TTimeZone.Local.GetLocalTimeType(LDT);
+    if LType = AWanted then
+    begin
+      AFound := LDT;
+      Exit(True);
+    end;
+    LDT := IncMinute(LDT, 15);
+  end;
+  Result := False;
+end;
+
+procedure TNullableRttiTests.DateTimeEncodingAtDstTransitions;
+const
+  CProbeYear = 2026;
+var
+  LGap, LAmbiguous, LBack: TDateTime;
+  LHasGap, LHasAmbiguous: Boolean;
+  LSaved: Boolean;
+  LMsg: string;
+
+  function RoundTrip(const ADT: TDateTime): TDateTime;
+  var
+    J: TJSONValue;
+  begin
+    J := TNullableRtti.ValueToJSON(TypeInfo(TDateTime), TValue.From<TDateTime>(ADT));
+    try
+      Result := TNullableRtti.JSONToValue(TypeInfo(TDateTime), J).AsType<TDateTime>;
+    finally
+      J.Free;
+    end;
+  end;
+
+begin
+  LSaved := TNullableRtti.DateTimesAreUTC;
+  try
+    LHasGap := FindLocalTimeType(CProbeYear, lttInvalid, LGap);
+    LHasAmbiguous := FindLocalTimeType(CProbeYear, lttAmbiguous, LAmbiguous);
+
+    { UTC=True involves no time zone at all, so it is exact at EVERY instant including
+      these two. Asserted first and unconditionally: it is the half of the contract that
+      holds everywhere, and it must keep holding precisely at the instants where the
+      other half does not. }
+    TNullableRtti.DateTimesAreUTC := True;
+    if LHasGap then
+      Assert.AreEqual(Extended(LGap), Extended(RoundTrip(LGap)), 1E-9,
+        'UTC=True must round-trip a gap wall-clock time exactly -- no zone is consulted');
+    if LHasAmbiguous then
+      Assert.AreEqual(Extended(LAmbiguous), Extended(RoundTrip(LAmbiguous)), 1E-9,
+        'UTC=True must round-trip an ambiguous wall-clock time exactly');
+
+    TNullableRtti.DateTimesAreUTC := False;
+
+    { The AMBIGUOUS fall-back hour round-trips EXACTLY, which is worth stating plainly
+      because the opposite is the intuitive guess. DateToISO8601 emits the wall clock plus
+      an explicit offset, and that offset disambiguates which of the two occurrences was
+      meant -- the standard-time one, since GetUTCOffset is called without ForceDaylight.
+      The decoder then maps it back to the same wall clock. Measured identical on 10.4,
+      11, 12 and 13, both platforms. }
+    if LHasAmbiguous then
+    begin
+      LBack := RoundTrip(LAmbiguous);
+      Assert.AreEqual(Extended(LAmbiguous), Extended(LBack), 1E-9,
+        'UTC=False must round-trip the ambiguous fall-back hour exactly; the emitted offset names which occurrence was meant');
+    end;
+
+    { The GAP is the one instant UTC=False cannot encode: the wall clock does not exist
+      locally, so TTimeZone.GetUTCOffset raises. The contract is that it surfaces as
+      ENullableConversion (I-14) rather than the RTL's ELocalTimeInvalid, and that the
+      message says which type and why. Asserting the CLASS alone would pass even if the
+      arm were removed and a bare ELocalTimeInvalid leaked, since that descends from
+      Exception too -- so the class is pinned exactly, not by ancestry. }
+    if LHasGap then
+    begin
+      Assert.WillRaise(
+        procedure
+        begin
+          TNullableRtti.ValueToJSON(TypeInfo(TDateTime), TValue.From<TDateTime>(LGap));
+        end,
+        ENullableConversion,
+        'encoding a daylight-saving gap time with UTC=False must raise the contract class, not ELocalTimeInvalid');
+
+      LMsg := '';
+      try
+        TNullableRtti.ValueToJSON(TypeInfo(TDateTime), TValue.From<TDateTime>(LGap));
+      except
+        on E: ENullableConversion do
+          LMsg := E.Message;
+      end;
+      Assert.IsTrue(LMsg.Contains('TDateTime'), 'the message must name the target type; got: ' + LMsg);
+      Assert.IsTrue(LMsg.Contains('does not exist'), 'the message must say why; got: ' + LMsg);
+      Assert.IsTrue(LMsg.Contains(TTimeZone.Local.ID), 'the message must name the zone; got: ' + LMsg);
+      Assert.IsTrue(LMsg.Contains('DateTimesAreUTC'), 'the message must point at the way out; got: ' + LMsg);
+    end;
+
+    { A zone with no transitions leaves both halves above unexercised. Report that as a
+      stated reason rather than letting the test go green having asserted nothing about
+      the thing it is named for. DUnitX exposes no runtime "skip", so this is a pass
+      carrying the explanation -- which still beats a silent tick, and it must come last
+      because Assert.Pass raises to exit. }
+    if not (LHasGap or LHasAmbiguous) then
+      Assert.Pass(Format('SKIPPED: time zone "%s" has no DST transition in %d, so the gap ' +
+        'and ambiguous-hour contracts could not be exercised. The UTC=True half is ' +
+        'unaffected and is covered by DateTimesAreUtcToggleRoundTrips.',
+        [TTimeZone.Local.ID, CProbeYear]));
   finally
     TNullableRtti.DateTimesAreUTC := LSaved;
   end;
